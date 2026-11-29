@@ -301,9 +301,8 @@ export function jerkyRoundSource(data?: Record<string, unknown> | null): string 
   return out.charAt(0).toUpperCase() + out.slice(1)
 }
 
-// One line per source: the trim to hold back and what it makes, then the round
-// that goes to jerky. Patties ride on the trim line because they come out of
-// the same pile, though they're a share of it rather than pounds.
+// One line per source: the trim to hold back and what it makes, the rounds
+// that go to jerky, then patties, weighed last from the trim that's left.
 export function smokehouseSourceRows(sm: SmokeOrder | null | undefined, data?: Record<string, unknown> | null, isBeef = false): Array<[string, string]> {
   const rows: Array<[string, string]> = []
   const s: SmokeOrder = sm ?? {}
@@ -317,11 +316,10 @@ export function smokehouseSourceRows(sm: SmokeOrder | null | undefined, data?: R
   const pattyRow = isBeef ? beefTrimPackRows(data?.trim).find(([l]) => l === 'Patties') : undefined
   const pattyAmt = pattyRow ? pattyRow[1].split(' · ').pop() : ''
   const trimLbs = smokehouseTrimLbs(sm)
-  if (makes.length || (trimLbs > 0 && pattyAmt)) {
+  if (makes.length || trimLbs > 0) {
     rows.push(['Trim', [
       trimLbs > 0 ? `Save ${+trimLbs.toFixed(1)} lbs` : '',
       makes.join(', '),
-      pattyAmt ? `patties ${pattyAmt}` : '',
     ].filter(Boolean).join(' · ')])
   }
   // Which rounds go to jerky, named, with no pounds: a round's yield isn't
@@ -334,6 +332,12 @@ export function smokehouseSourceRows(sm: SmokeOrder | null | undefined, data?: R
       fromRounds ? `${fromRounds} → jerky` : 'Bottom round → jerky',
       added ? `plus ${added} bottom round${added === 1 ? '' : 's'} from our cooler` : '',
     ].filter(Boolean).join(' · ')])
+  }
+  // Patties are weighed out last, from what's left once everything above is
+  // out, so they get their own line at the bottom (Charlie, 2026-11-29).
+  if (pattyAmt && rows.length) {
+    const share = pattyAmt.replace(/ of (the )?trim( left)?$/, '')
+    rows.push(['Patties', `Weigh last · ${share === pattyAmt ? pattyAmt : `${share} of the trim left`}`])
   }
   return rows
 }
