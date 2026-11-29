@@ -124,3 +124,18 @@ export function deliveryForCustomer(
   const same = list.every(e => e.choice === list[0].choice)
   return same ? list[0] : 'ambiguous'
 }
+
+/**
+ * The printed card's transport mark (Charlie, 2026-11-29): the cutters and
+ * packagers only need to know which side of the freezer an order goes to, so
+ * the card prints a big "T" for anything that leaves on a truck (Baker, home,
+ * quoted) and nothing for pickup — no address. On a split card where only some
+ * shares go out, it names those shares. null = nothing on this card ships.
+ */
+export function transportMark(data: unknown): { shares: string[] } | null {
+  const list = deliveryOf(data)
+  const out = list.filter(e => e.choice !== 'pickup')
+  if (!out.length) return null
+  if (out.length === list.length) return { shares: [] }
+  return { shares: out.map(e => e.share ?? '').filter(Boolean) }
+}

@@ -5,7 +5,7 @@ import type { HarvestAppointment } from '@/lib/types'
 import { makeCode39Barcode } from '@/lib/label'
 import { QBO_SERVICE_ITEMS } from '@/lib/billingRules'
 import { labelKey } from '@/lib/producerLabels'
-import { ownerText, ownerMatches, ownerMatchName, deliveryText } from '@/lib/ownerDelivery'
+import { ownerText, ownerMatches, ownerMatchName, deliveryText, transportMark } from '@/lib/ownerDelivery'
 import { isLegacyFileCard, formatBytes as fmtBytes, type CutSheetFile } from '@/lib/cutSheetFiles'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -1337,15 +1337,25 @@ function v2CardPages(ci: RawInstruction, appointments: HarvestAppointment[], car
         : String(d.businessName))
     : ''
 
+  // Transport mark: a big "T" tells the cutters and packagers the order goes to
+  // the shipping side of the freezer, not pickup. No address and no owner on
+  // the printed card — the tag already names the producer (Charlie, 2026-11-29).
+  const tMark = transportMark(d)
+  const transportBadge = tMark
+    ? `<div style="text-align:center;line-height:1">
+         <div style="border:4px solid #1A0A04;border-radius:6px;width:56px;height:56px;display:flex;align-items:center;justify-content:center;font-size:46px;font-weight:900;font-family:Arial Black,Arial,sans-serif">T</div>
+         ${tMark.shares.length ? `<div style="font-size:13px;font-weight:bold;margin-top:3px">Share ${esc(tMark.shares.join(' & '))}</div>` : ''}
+       </div>`
+    : ''
+
   const infoGrid = (carcass: CarcassInfo) =>
     `<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:0;border:1.5px solid #C9A882;margin-bottom:8px">
-       <div style="padding:6px 11px;border-right:1px solid #C9A882">
+       <div style="padding:6px 11px;border-right:1px solid #C9A882;position:relative">
+         ${transportBadge ? `<div style="position:absolute;top:6px;right:8px">${transportBadge}</div>` : ''}
          <div style="font-size:12px;color:#75471B;text-transform:uppercase;letter-spacing:0.1em;margin-bottom:2px">Customer</div>
-         <div style="font-size:24px;font-weight:bold">${d.customerName ?? '—'}</div>
+         <div style="font-size:24px;font-weight:bold${transportBadge ? ';padding-right:64px' : ''}">${d.customerName ?? '—'}</div>
          ${secondaryName ? `<div style="font-size:16px;font-weight:bold;color:#555;margin-top:1px">${secondaryName}</div>` : ''}
          ${d.customerPhone ? `<div style="font-size:16px;color:#555;margin-top:1px">${d.customerPhone}</div>` : ''}
-         ${ownerText(d) ? `<div style="font-size:16px;margin-top:2px">Owner: <span style="font-weight:bold">${esc(ownerText(d))}</span></div>` : ''}
-         ${deliveryText(d) ? `<div style="font-size:16px;margin-top:2px">Delivery: <span style="font-weight:bold">${esc(deliveryText(d))}</span></div>` : ''}
        </div>
        <div style="padding:6px 11px;border-right:1px solid #C9A882">
          <div style="font-size:12px;color:#75471B;text-transform:uppercase;letter-spacing:0.1em;margin-bottom:2px">Animal</div>
@@ -1541,9 +1551,9 @@ function v2CardPages(ci: RawInstruction, appointments: HarvestAppointment[], car
         <span style="white-space:nowrap">Lot # <span style="font-weight:bold;color:#1A0A04">${carcass.lot || wline(46)}</span> · Tag # <span style="font-weight:bold;color:#1A0A04">${carcass.tag || wline(38)}</span></span>
         <span style="white-space:nowrap">Hanging Wt: <span style="font-weight:bold;color:#1A0A04">${carcass.hcw != null ? `${carcass.hcw} lbs` : wline(58)}</span></span>`}
         ${d.steakPack ? `<span style="white-space:nowrap">Steaks: <span style="font-weight:bold;color:#1A0A04">${esc(String(d.steakPack))} per pack</span></span>` : ''}
-        ${deliveryText(d) ? `<span>Delivery: <span style="font-weight:bold;color:#1A0A04">${esc(deliveryText(d))}</span></span>` : ''}
       </div>
     </div>
+    ${transportBadge ? `<div style="flex:none">${transportBadge}</div>` : ''}
     <div class="slipcode" style="flex:none;width:160px;text-align:center">
       ${ciBarcode}
       <div style="font-size:10px;color:#75471B;letter-spacing:0.06em;margin-top:2px">SCAN TO OPEN PACKING SESSION</div>
