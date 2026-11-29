@@ -5,6 +5,7 @@ import type { HarvestAppointment } from '@/lib/types'
 import { makeCode39Barcode } from '@/lib/label'
 import { QBO_SERVICE_ITEMS } from '@/lib/billingRules'
 import { labelKey } from '@/lib/producerLabels'
+import { ownerText, ownerMatches, ownerMatchName, deliveryText } from '@/lib/ownerDelivery'
 import { isLegacyFileCard, formatBytes as fmtBytes, type CutSheetFile } from '@/lib/cutSheetFiles'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -665,6 +666,9 @@ function renderV2Detail(ci: RawInstruction) {
         <V2Field label="Harvest Date" value={d.killDate} />
         <V2Field label="Portion" value={v2fmt(d.portion)} />
         <V2Field label="Shares" value={shareNamesText(d) || undefined} />
+        {/* Who owns the animal, and pickup / delivery (Charlie, 2026-11-24). */}
+        <V2Field label="Livestock Owner" value={ownerText(d) || undefined} />
+        <V2Field label="Pickup / Delivery" value={deliveryText(d) || undefined} />
         {/* Grinding it all replaces every primal answer, so it reads up here
             with the portion rather than as a missing section below. */}
         <V2Field label="Cut Style" value={d.grindWhole ? 'GRIND WHOLE ANIMAL — no steaks or roasts' : undefined} />
@@ -1340,6 +1344,8 @@ function v2CardPages(ci: RawInstruction, appointments: HarvestAppointment[], car
          <div style="font-size:24px;font-weight:bold">${d.customerName ?? '—'}</div>
          ${secondaryName ? `<div style="font-size:16px;font-weight:bold;color:#555;margin-top:1px">${secondaryName}</div>` : ''}
          ${d.customerPhone ? `<div style="font-size:16px;color:#555;margin-top:1px">${d.customerPhone}</div>` : ''}
+         ${ownerText(d) ? `<div style="font-size:16px;margin-top:2px">Owner: <span style="font-weight:bold">${esc(ownerText(d))}</span></div>` : ''}
+         ${deliveryText(d) ? `<div style="font-size:16px;margin-top:2px">Delivery: <span style="font-weight:bold">${esc(deliveryText(d))}</span></div>` : ''}
        </div>
        <div style="padding:6px 11px;border-right:1px solid #C9A882">
          <div style="font-size:12px;color:#75471B;text-transform:uppercase;letter-spacing:0.1em;margin-bottom:2px">Animal</div>
@@ -1535,6 +1541,7 @@ function v2CardPages(ci: RawInstruction, appointments: HarvestAppointment[], car
         <span style="white-space:nowrap">Lot # <span style="font-weight:bold;color:#1A0A04">${carcass.lot || wline(46)}</span> · Tag # <span style="font-weight:bold;color:#1A0A04">${carcass.tag || wline(38)}</span></span>
         <span style="white-space:nowrap">Hanging Wt: <span style="font-weight:bold;color:#1A0A04">${carcass.hcw != null ? `${carcass.hcw} lbs` : wline(58)}</span></span>`}
         ${d.steakPack ? `<span style="white-space:nowrap">Steaks: <span style="font-weight:bold;color:#1A0A04">${esc(String(d.steakPack))} per pack</span></span>` : ''}
+        ${deliveryText(d) ? `<span>Delivery: <span style="font-weight:bold;color:#1A0A04">${esc(deliveryText(d))}</span></span>` : ''}
       </div>
     </div>
     <div class="slipcode" style="flex:none;width:160px;text-align:center">
@@ -2279,6 +2286,7 @@ export default function CuttingInstructionsPage() {
       d.customerName, d.businessName, d.contactName,
       d.customerPhone, (d.customerPhone ?? '').replace(/\D/g, ''),
       d.customerEmail, d.notes, speciesOf(ci), ci.status,
+      ownerText(d), deliveryText(d),
       ...producers,
       ...carcasses.flatMap(c => [c.tag, c.lot, c.producer]),
     ].filter(Boolean).join(' ').toLowerCase()
@@ -2666,7 +2674,15 @@ export default function CuttingInstructionsPage() {
     inLinkingEra(a) && !a.customers?.some(c => !c.linked_cutting_instruction_id)
   ).sort((a, b) => a.harvest_date.localeCompare(b.harvest_date))
 
-  const shownAppts = showTakenAppts ? [...linkableAppts, ...takenAppts].sort((a, b) => a.harvest_date.localeCompare(b.harvest_date)) : linkableAppts
+  // Check-ins whose producer reads as the card's livestock owner go first —
+  // pairing them is what the owner field is for (Charlie, 2026-11-24). The
+  // rest keep harvest-date order.
+  const ownerFirst = (list: HarvestAppointment[]) => {
+    if (!ownerMatchName(selected?.data)) return list
+    const hit = (a: HarvestAppointment) => ownerMatches(selected?.data, a.source) ? 0 : 1
+    return [...list].sort((a, b) => hit(a) - hit(b))
+  }
+  const shownAppts = ownerFirst(showTakenAppts ? [...linkableAppts, ...takenAppts].sort((a, b) => a.harvest_date.localeCompare(b.harvest_date)) : linkableAppts)
   const linkableIds = shownAppts.map(a => a.id).join(',')
 
   // The card already sitting on a share, so a taken slot can say who has it
@@ -2753,6 +2769,9 @@ export default function CuttingInstructionsPage() {
         <div style={{ fontWeight: 700, color: 'var(--cream)', marginBottom: '0.5rem', fontSize: '0.9rem' }}>
           {speciesEmblem(a.species)} {a.species} · {new Date(a.harvest_date + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}
           {a.source && <span style={{ color: 'var(--tan)', fontWeight: 400, marginLeft: '0.5rem' }}>· {a.source}</span>}
+          {ownerMatches(selected?.data, a.source) && (
+            <span style={{ color: '#9BD38A', fontWeight: 700, marginLeft: '0.5rem', fontSize: '0.78rem' }}>· matches owner</span>
+          )}
           {hangingNote(a.id)}
         </div>
         {a.customers?.map(c => {

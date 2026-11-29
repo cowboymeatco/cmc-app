@@ -32,6 +32,8 @@
 //              hot dogs, jerky (cheese or not).
 //   Baker storage: $20 transfer when the order went to Baker, then $28 per
 //              customer per calendar month while anything of theirs is there.
+//   Delivery off the cut card: Baker $100 (in place of the $20 transfer),
+//              home within 300 mi $200; farther is quoted and listed.
 //
 // Priced: cut-card rate > customer deal > price book (lib/priceBook.ts).
 // ──────────────────────────────────────────────────────────────────────────────
@@ -43,6 +45,7 @@ import { smokeLines, type SmokeLine } from '@/lib/pipelineValue'
 import { selectIn } from '@/lib/selectIn'
 import { isoDate } from '@/lib/dates'
 import { nameKey } from '@/lib/nameKey'
+import { deliveryForCustomer, DELIVERY_PRICE_KEY } from '@/lib/ownerDelivery'
 import type { AppointmentCustomer } from '@/lib/types'
 
 export interface EventRow {
@@ -404,10 +407,24 @@ export async function detectCharges(opts: { since: string; ordersSince: string }
       for (const [key, lbs] of smoke) add({ ...src, key, rule: key, qty: lbs, unit: 'lb', what: `${round2(lbs)} lbs raw ordered on the cut sheet` })
     }
 
+    // Pickup / delivery off the cut card, per customer (one entry per share).
+    // Baker delivery replaces the $20 Baker transfer for that order; a
+    // farther-than-300-miles home delivery is quoted, so it's listed instead.
+    const delivery = card ? deliveryForCustomer(card.data, s.customer_name) : undefined
+    if (delivery === 'ambiguous') {
+      unbillable.push(`${tag}: the cut card has different delivery choices per share and this order doesn't match a share name — bill delivery by hand`)
+    } else if (delivery) {
+      const key = DELIVERY_PRICE_KEY[delivery.choice]
+      if (key) add({ ...src, key, rule: 'delivery', qty: 1, unit: 'ea',
+        what: delivery.choice === 'baker' ? 'delivery to Baker' : `home delivery${delivery.address ? ` to ${delivery.address}` : ''}` })
+      else if (delivery.choice === 'quote') unbillable.push(`${tag}: home delivery farther than 300 miles${delivery.address ? ` (${delivery.address})` : ''} — quote it and bill by hand`)
+    }
+    const bakerDelivery = delivery !== 'ambiguous' && delivery?.choice === 'baker'
+
     // Baker storage.
     if (s.baker_storage_at) {
       const went = isoDate(new Date(s.baker_storage_at))
-      if (went >= opts.ordersSince) add({ ...src, key: 'baker_transfer', rule: 'baker_transfer', qty: 1, unit: 'ea', date: went, what: `moved to Baker ${went}` })
+      if (went >= opts.ordersSince && !bakerDelivery) add({ ...src, key: 'baker_transfer', rule: 'baker_transfer', qty: 1, unit: 'ea', date: went, what: `moved to Baker ${went}` })
       const until = s.status === 'baker_storage' ? today : isoDate(new Date(s.updated_at ?? s.baker_storage_at))
       for (const month of monthsBetween(went < opts.ordersSince ? opts.ordersSince : went, until)) {
         bakerMonths.set(`${nameKey(payer.name)}|${month}`, { payer, month })
