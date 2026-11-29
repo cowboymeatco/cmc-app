@@ -337,7 +337,7 @@ export function smokehouseSourceRows(sm: SmokeOrder | null | undefined, data?: R
   // out, so they get their own line at the bottom (Charlie, 2026-11-29).
   if (pattyAmt && rows.length) {
     const share = pattyAmt.replace(/ of (the )?trim( left)?$/, '')
-    rows.push(['Patties', `Weigh last · ${share === pattyAmt ? pattyAmt : `${share} of the trim left`}`])
+    rows.push(['Patties', share === pattyAmt ? pattyAmt : `${share} of the trim left`])
   }
   return rows
 }
