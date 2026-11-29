@@ -1177,11 +1177,10 @@ function v2CardPages(ci: RawInstruction, appointments: HarvestAppointment[], car
   // earns space. The customer's own words go on the notes page, not here: a long
   // note broke the card's layout, and capping what customers write was the
   // other choice (Charlie, 2026-11-29: "All comments go on a 3rd page").
-  if (d.specialty?.interest === 'yes') {
-    cutSections += sec('Specialty Items', [
-      row('Interested', 'Yes'),
-      d.specialty.notes ? row('Notes', 'See notes page') : '',
-    ].join(''))
+  // "Interested: Yes" came off too (Charlie, 2026-11-29): the section only
+  // points the cutter at the notes page, so it prints only when there is one.
+  if (d.specialty?.interest === 'yes' && String(d.specialty.notes ?? '').trim()) {
+    cutSections += sec('Specialty Items', row('Notes', 'See notes page'))
   }
 
   // The packaging sheet is the same list the scanner checks off as packages
