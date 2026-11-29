@@ -19,14 +19,12 @@
 //   boxed lb     retail lb ÷ the boxed yield (retail lb per boxed lb)
 //
 // Break-even, once an animal cost per hanging lb is entered. A carcass's cost
-// is spread over everything it makes in proportion to what each part sells
-// for (the relative sales value method), so a ribeye carries more of the
-// animal's cost than grind does:
+// is spread evenly over every retail lb it makes, so a lb of ribeye and a lb
+// of grind carry the same share of the animal:
 //
-//   value per hanging lb  V = Σ subprimals, pooled yield × retail $/lb
-//   animal $ per retail lb of a subprimal = animal $/hang lb × its retail $/lb ÷ V
-//   boxed $ per retail lb                 = boxed quote $/lb ÷ boxed yield
-//   break-even boxed quote                = animal $ per retail lb × boxed yield
+//   animal $ per retail lb  = animal $/hang lb ÷ cut-out (retail lb per hang lb)
+//   boxed $ per retail lb   = boxed quote $/lb ÷ boxed yield
+//   break-even boxed quote  = animal $ per retail lb × boxed yield
 //
 // Below the break-even, boxed is the cheaper way to that cut; above it, the
 // animal is. Nothing here buys anything.
@@ -104,8 +102,6 @@ export interface SubprimalSourcing {
   head: number | null
   boxedYield: number | null
   boxedLbs: number | null
-  /** Average shelf price of the subprimal's items that have one. */
-  retailPrice: number | null
   boxedPrice: number | null
   boxedCostPerRetailLb: number | null
   animalCostPerRetailLb: number | null
@@ -121,10 +117,8 @@ export interface SpeciesSourcing {
   hangWeightBasis: 'set' | 'measured' | null
   band: Band | null
   animalCost: number | null
-  /** V: what one hanging lb sells for once cut, at shelf prices. */
-  retailValuePerHangLb: number | null
-  /** Subprimals that make meat but have no shelf price, so V reads low by their share. */
-  valueGaps: string[]
+  /** Animal $ per retail lb, the same for every subprimal: animal cost ÷ cut-out. */
+  animalCostPerRetailLb: number | null
   cutoutPct: number | null
   sessions: number
   computedAt: string | null
@@ -143,8 +137,6 @@ export interface Sourcing {
   unmapped: UnmappedLine[]
 }
 
-const mean = (xs: number[]) => xs.length ? xs.reduce((s, x) => s + x, 0) / xs.length : null
-
 export function buildSourcing(args: {
   lines:     DemandLine[]
   sources:   CutSource[]
@@ -153,10 +145,8 @@ export function buildSourcing(args: {
   settings:  CutSetting[]
   /** Average lb per package, by PLU. */
   pkgLbs:    Map<string, number>
-  /** Shelf price $/lb, by PLU. */
-  retailPrice: Map<string, number>
 }): Sourcing {
-  const { lines, sources, yields, basis, settings, pkgLbs, retailPrice } = args
+  const { lines, sources, yields, basis, settings, pkgLbs } = args
   const srcByPlu = new Map(sources.map(s => [s.plu_number, s]))
   const set = (sp: string, sub: string, f: SettingField) =>
     settings.find(s => s.species === sp && s.subprimal === sub && s.field === f)?.value ?? null
@@ -203,20 +193,9 @@ export function buildSourcing(args: {
       subs.set(s.subprimal, row)
     }
 
-    // V: shelf value of one hanging lb, off the pooled yields.
-    let value = 0, valued = false
-    const valueGaps: string[] = []
-    const priceOf = new Map<string, number | null>()
-    for (const [sub, row] of subs) {
-      const price = mean(row.plus.map(p => retailPrice.get(p)).filter((x): x is number => x != null && x > 0))
-      priceOf.set(sub, price)
-      const pooled = yieldOf(sp, sub, 'all')?.pct_pooled
-      if (pooled == null || pooled <= 0) continue
-      if (price == null) { valueGaps.push(sub); continue }
-      value += (Number(pooled) / 100) * price
-      valued = true
-    }
-    const V = valued && value > 0 ? value : null
+    // Even spread: every retail lb carries the same share of the animal.
+    const cutout = b?.cutout_pct != null && Number(b.cutout_pct) > 0 ? Number(b.cutout_pct) / 100 : null
+    const animalCostPerRetailLb = animalCost != null && cutout ? animalCost / cutout : null
 
     const rows: SubprimalSourcing[] = []
     for (const [sub, row] of subs) {
@@ -238,9 +217,7 @@ export function buildSourcing(args: {
       const boxedYield = set(sp, sub, 'boxed_yield')
       const boxedLbs = boxedYield && boxedYield > 0 ? retailLbs / boxedYield : null
       const boxedPrice = set(sp, sub, 'boxed_price_per_lb')
-      const retailP = priceOf.get(sub) ?? null
 
-      const animalCostPerRetailLb = animalCost != null && V && retailP != null ? animalCost * retailP / V : null
       const boxedCostPerRetailLb = boxedPrice != null && boxedYield && boxedYield > 0 ? boxedPrice / boxedYield : null
       const breakEvenBoxedPrice = animalCostPerRetailLb != null && boxedYield ? animalCostPerRetailLb * boxedYield : null
       const cheaper = animalCostPerRetailLb != null && boxedCostPerRetailLb != null
@@ -253,7 +230,6 @@ export function buildSourcing(args: {
         measuredPct: measuredPct != null ? r2(measuredPct) : null,
         hangLbs: hangLbs != null ? Math.round(hangLbs) : null, head,
         boxedYield, boxedLbs: boxedLbs != null ? r2(boxedLbs) : null,
-        retailPrice: retailP != null ? r2(retailP) : null,
         boxedPrice,
         boxedCostPerRetailLb: boxedCostPerRetailLb != null ? r2(boxedCostPerRetailLb) : null,
         animalCostPerRetailLb: animalCostPerRetailLb != null ? r2(animalCostPerRetailLb) : null,
@@ -271,7 +247,7 @@ export function buildSourcing(args: {
       species: sp, hangWeight: hangWeight != null ? Math.round(hangWeight) : null,
       hangWeightBasis: setWeight != null ? 'set' : measuredWeight != null ? 'measured' : null,
       band, animalCost,
-      retailValuePerHangLb: V != null ? r2(V) : null, valueGaps,
+      animalCostPerRetailLb: animalCostPerRetailLb != null ? r2(animalCostPerRetailLb) : null,
       cutoutPct: b ? r2(Number(b.cutout_pct)) : null,
       sessions: b?.sessions ?? 0, computedAt: b?.computed_at ?? null,
       subprimals: rows, headForAll, driver,
@@ -288,9 +264,9 @@ export function withoutCosts(s: Sourcing): Sourcing {
   return {
     unmapped: s.unmapped,
     species: s.species.map(sp => ({
-      ...sp, animalCost: null, retailValuePerHangLb: null, valueGaps: [],
+      ...sp, animalCost: null, animalCostPerRetailLb: null,
       subprimals: sp.subprimals.map(r => ({
-        ...r, retailPrice: null, boxedPrice: null, boxedCostPerRetailLb: null,
+        ...r, boxedPrice: null, boxedCostPerRetailLb: null,
         animalCostPerRetailLb: null, breakEvenBoxedPrice: null, cheaper: null,
       })),
     })),

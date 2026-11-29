@@ -76,8 +76,8 @@ create table if not exists public.cut_source_yields (
   -- gives when you cut it for this.
   pct_when_cut  numeric not null,
   -- Retail lb packed / hanging lb in, pooled over EVERY clean session of the
-  -- species (zeros included). What an average carcass actually turned into;
-  -- used to value a whole carcass for the break-even. 'all' rows only.
+  -- species (zeros included). What an average carcass actually turned into.
+  -- 'all' rows only.
   pct_pooled    numeric,
   sessions      integer not null,
   computed_at   timestamptz not null default now(),

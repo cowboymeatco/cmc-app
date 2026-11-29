@@ -448,7 +448,7 @@ function SourcingSection({ sourcing, speciesFilter, onChanged }: {
         <li>Head = hanging lb ÷ the planning carcass weight. A whole-animal plan needs the largest head count on the list; the rest of each carcass comes with it.</li>
         <li>Boxed yield = retail lb per boxed lb after our trim. The starting figures are industry rules of thumb, not our data; correct them once a boxed run is weighed.</li>
         <li>Cured hog items (ham, bacon) are packed days after the cut, so their measured yield reads low. Lamb rests on a few dozen sessions.</li>
-        {costs && <li>Break-even spreads the animal&apos;s cost over everything it makes by shelf price, so a ribeye carries more of the cost than grind. Boxed below the break-even quote is cheaper per retail lb; above it, the animal is.</li>}
+        {costs && <li>Break-even spreads the animal&apos;s cost evenly over every retail lb it makes (animal cost ÷ cut-out), so a lb of ribeye and a lb of grind carry the same cost. Boxed below the break-even quote is cheaper per retail lb; above it, the animal is.</li>}
       </ul>
       {costs && (
         <button onClick={refresh} disabled={refreshing} style={{
@@ -522,8 +522,7 @@ function SpeciesBlock({ sp, costs, showAll, onSet }: {
         {sp.sessions
           ? <>Yields from {sp.sessions} clean sessions, {sp.cutoutPct}% cut-out overall{sp.computedAt && <>, computed {dateLabel(sp.computedAt.slice(0, 10), { month: 'short', day: 'numeric' })}</>}.</>
           : <span style={{ color: C.yellow }}>No clean sessions measured for {label.toLowerCase()} yet; type yields to plan.</span>}
-        {costs && sp.retailValuePerHangLb != null && <> One hanging lb sells for {money(sp.retailValuePerHangLb)} cut and on the shelf.</>}
-        {costs && sp.valueGaps.length > 0 && <span style={{ color: C.yellow }}> No shelf price for {sp.valueGaps.join(', ')}, so the animal side reads a little high.</span>}
+        {costs && sp.animalCostPerRetailLb != null && <> At {money(sp.animalCost)} per hanging lb, every retail lb costs {money(sp.animalCostPerRetailLb)} off the animal.</>}
       </div>
     </div>
   )
@@ -557,7 +556,7 @@ function SubRow({ r, costs, cols, isOpen, onToggle, onSet }: {
         </td>
         <td style={num}>{r.boxedLbs != null && r.retailLbs > 0 ? r.boxedLbs.toFixed(1) : '—'}</td>
         {costs && <td style={num}><NumBox value={r.boxedPrice} placeholder="quote" width={60} prefix="$" onSave={v => onSet('boxed_price_per_lb', v)} /></td>}
-        {costs && <td style={num} title={r.animalCostPerRetailLb != null ? `Animal ${money(r.animalCostPerRetailLb)} per retail lb${r.retailPrice != null ? ` at a ${money(r.retailPrice)} shelf price` : ''}` : 'Needs an animal cost, a shelf price and a boxed yield'}>{money(r.breakEvenBoxedPrice)}</td>}
+        {costs && <td style={num} title={r.animalCostPerRetailLb != null ? `Animal ${money(r.animalCostPerRetailLb)} per retail lb × boxed yield` : 'Needs an animal cost, a measured cut-out and a boxed yield'}>{money(r.breakEvenBoxedPrice)}</td>}
         {costs && (
           <td style={{ ...num, fontWeight: 700, color: r.cheaper === 'boxed' ? C.green : r.cheaper === 'animal' ? C.blue : C.lightBrown }}
             title={r.cheaper ? `Per retail lb: boxed ${money(r.boxedCostPerRetailLb)}, animal ${money(r.animalCostPerRetailLb)}` : undefined}>

@@ -342,8 +342,8 @@ export async function GET(req: NextRequest) {
       openLines(),
       onHandFromCounts(),
       ownSupply(today),
-      all<{ id: string; plu_number: string; item_name: string; species: string | null; sell_by_weight: boolean | null; retail_price: number | null }>((a, b) =>
-        supabaseAdmin.from('plu_items').select('id, plu_number, item_name, species, sell_by_weight, retail_price').range(a, b)),
+      all<{ id: string; plu_number: string; item_name: string; species: string | null; sell_by_weight: boolean | null }>((a, b) =>
+        supabaseAdmin.from('plu_items').select('id, plu_number, item_name, species, sell_by_weight').range(a, b)),
       // The order catalog is the one place that says which items are
       // smokehouse product (Charlie, 2026-11-03: "Smokehouse filter on this").
       all<{ plu_item_id: string | null; category: string | null }>((a, b) =>
@@ -364,9 +364,7 @@ export async function GET(req: NextRequest) {
 
     let sourcing: { ready: true; costs: boolean; result: Sourcing } | { ready: false } = { ready: false }
     if (tables) {
-      const retailPrice = new Map<string, number>()
-      for (const p of pluRows) if (p.retail_price != null && Number(p.retail_price) > 0) retailPrice.set(p.plu_number, Number(p.retail_price))
-      const result = buildSourcing({ lines: demand, ...tables, retailPrice })
+      const result = buildSourcing({ lines: demand, ...tables })
       const costs = !!gate?.ok
       sourcing = { ready: true, costs, result: costs ? result : withoutCosts(result) }
     }
