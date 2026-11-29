@@ -1396,21 +1396,16 @@ function v2CardPages(ci: RawInstruction, appointments: HarvestAppointment[], car
     .filter(it => it.category !== 'Smokehouse' && !/^seasoned\b/i.test(it.product))
   const vaPatties = isBeef ? beefTrimPackRows(d.trim).filter(([l]) => l === 'Patties') : []
   const hasValueAdd = smokeCardRows.length > 0 || vaOther.length > 0 || vaPatties.length > 0
-  // Jerky reads as one order: the round it's cut from becomes the first line
-  // under Jerky instead of a separate "Jerky — flavor" line at the top, and the
-  // top-up answer sits with it. Ordering jerky in the Smokehouse step takes the
-  // bottom round, so the round is the source, not a second order (Charlie,
-  // 2026-11-29). A card from before that change, with jerky on the round only,
-  // still says what the round makes.
+  // Jerky reads as one order. When the Smokehouse step ordered it, the rounds
+  // it takes print under Sources, not as a second jerky line. A card from
+  // before that, with jerky on the round only, still says what the round
+  // makes, under Jerky (Charlie, 2026-11-29).
   const vaSmokeRows = (() => {
     const fromRound = smokeCardRows.filter(([, v]) => v.startsWith('From the round'))
     const rest = smokeCardRows.filter(([, v]) => !v.startsWith('From the round'))
       .map(([l, v]): [string, string] => l === 'Jerky Shortfall' ? ['Jerky', `If the round runs short: ${v}`] : [l, v])
     if (!fromRound.length) return rest
-    const ordered = rest.some(([l, v]) => l === 'Jerky' && !v.startsWith('If the round'))
-    const source: Array<[string, string]> = ordered
-      ? [['Jerky', 'Source: their bottom round']]
-      : fromRound.map(([l]): [string, string] => ['Jerky', `${l.replace(/^Jerky — /, '') || 'Jerky'} · their bottom round, whole primal, no set weight`])
+    const source = fromRound.map(([l]): [string, string] => ['Jerky', `${l.replace(/^Jerky — /, '') || 'Jerky'} · their round, whole primal, no set weight`])
     const at = rest.findIndex(([l]) => l === 'Jerky' || l === 'Hot Dogs')
     return at < 0 ? [...rest, ...source] : [...rest.slice(0, at), ...source, ...rest.slice(at)]
   })()

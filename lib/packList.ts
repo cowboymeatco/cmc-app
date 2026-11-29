@@ -182,7 +182,11 @@ export function lgTrimLabel(style?: string | null, species?: string | null, bagS
 // (Jill, 2026-08-20). Optional so the block alone still works where that is all
 // a caller has.
 export function smokehouseRows(sm: any, f: (s: string) => string, data?: any): Array<[string, string]> {
-  const jerkyFromRound = roundJerkyOrders(data ?? null)
+  // When the Smokehouse step ordered the jerky, that order is the jerky and
+  // the round is only its source (printed under Sources), so the round's own
+  // jerky line would read as a second order.
+  const smokeJerky = Array.isArray(sm?.jerky) && sm.jerky.length > 0
+  const jerkyFromRound = smokeJerky ? [] : roundJerkyOrders(data ?? null)
   if (!sm && !jerkyFromRound.length) return []
   // Round jerky can be the only smokehouse work on a sheet, so the block below
   // has to survive an absent smokehouse object rather than reaching into null.
@@ -209,7 +213,12 @@ export function smokehouseRows(sm: any, f: (s: string) => string, data?: any): A
   const add = (label: string, items: any, key: string) => {
     if (!Array.isArray(items)) return
     for (const it of items) {
-      const spec = [it?.lbs ? `${it.lbs} lbs` : '', f(it?.flavor ?? ''), it?.cheese ? f(it.cheese) : '', scopeNote(key)]
+      // Beef jerky is ordered by the round, not the pound (Charlie,
+      // 2026-11-29); a quarter's one flavor takes all of its rounds.
+      const n = Number(it?.rounds) || 0
+      const qty = n > 0 ? (data?.portion === 'quarter' ? 'All rounds' : `${n} round${n === 1 ? '' : 's'}`)
+        : it?.lbs ? `${it.lbs} lbs` : ''
+      const spec = [qty, f(it?.flavor ?? ''), it?.cheese ? f(it.cheese) : '', scopeNote(key)]
         .filter(Boolean).join(' · ')
       if (spec) rows.push([label, spec])
     }
@@ -220,6 +229,11 @@ export function smokehouseRows(sm: any, f: (s: string) => string, data?: any): A
   add('Brots',          sm.brats, 'brats')
   add('Summer Sausage', sm.summer, 'summer')
   add('Jerky',          sm.jerky, 'jerky')
+  // Bottom rounds the customer added from our cooler at market price.
+  for (const it of Array.isArray(sm.jerkyAdded) ? sm.jerkyAdded : []) {
+    const n = Number(it?.rounds) || 1
+    rows.push(['Jerky', [`${n} of our round${n === 1 ? '' : 's'}`, f(it?.flavor ?? ''), 'market price'].filter(Boolean).join(' · ')])
+  }
   // Jerky comes off the bottom round, which only yields so much. This is the
   // customer's written answer on topping the order up out of our own cooler —
   // the office bills off it, so it prints right under the jerky lines.
@@ -265,6 +279,28 @@ export function smokehouseJerkyLbs(sm: SmokeOrder | null | undefined): number {
   return sm ? lbsOf(sm.jerky) : 0
 }
 
+// The customer's own rounds set to jerky, in words: "Both bottom rounds and
+// 1 top round". Read off the round primals, which is what the cutter follows.
+export function jerkyRoundSource(data?: Record<string, unknown> | null): string {
+  if (!data) return ''
+  const portion = String(data.portion ?? '')
+  const twoEach = portion === 'whole' || portion === 'three-quarter'
+  const count = (key: string): number => {
+    const r = (data[key] ?? null) as { mode?: string; cut?: string; round2?: { cut?: string } | null } | null
+    if (!r) return 0
+    if (twoEach && r.mode === 'split') return (r.cut === 'jerky' ? 1 : 0) + (r.round2?.cut === 'jerky' ? 1 : 0)
+    return r.cut === 'jerky' ? (twoEach ? 2 : 1) : 0
+  }
+  const b = count('bottomRound'), t = count('topRound')
+  if (!b && !t) return ''
+  if (portion === 'quarter' && b && t) return 'All their rounds'
+  const word = (n: number, which: string) => !n ? ''
+    : twoEach ? (n === 2 ? `both ${which} rounds` : `1 ${which} round`)
+    : portion === 'half' ? `their ${which} round` : `their ${which} rounds`
+  const out = [word(b, 'bottom'), word(t, 'top')].filter(Boolean).join(' and ')
+  return out.charAt(0).toUpperCase() + out.slice(1)
+}
+
 // One line per source: the trim to hold back and what it makes, then the round
 // that goes to jerky. Patties ride on the trim line because they come out of
 // the same pile, though they're a share of it rather than pounds.
@@ -288,11 +324,16 @@ export function smokehouseSourceRows(sm: SmokeOrder | null | undefined, data?: R
       pattyAmt ? `patties ${pattyAmt}` : '',
     ].filter(Boolean).join(' · ')])
   }
-  const jerkyLbs = smokehouseJerkyLbs(sm)
-  if (jerkyLbs > 0 || has(s.jerky)) {
-    rows.push(['Rounds', ['Bottom round · jerky', jerkyLbs > 0 ? `${+jerkyLbs.toFixed(1)} lbs` : ''].filter(Boolean).join(' · ')])
-  } else if (roundJerkyOrders(data ?? null).length) {
-    rows.push(['Rounds', 'Jerky · whole primal, no set weight'])
+  // Which rounds go to jerky, named, with no pounds: a round's yield isn't
+  // known until it's cut (Charlie, 2026-11-29).
+  const fromRounds = jerkyRoundSource(data)
+  const added = (Array.isArray((s as { jerkyAdded?: unknown }).jerkyAdded) ? (s as { jerkyAdded: Array<{ rounds?: unknown }> }).jerkyAdded : [])
+    .reduce((n, it) => n + (Number(it?.rounds) || 1), 0)
+  if (fromRounds || added || has(s.jerky)) {
+    rows.push(['Rounds', [
+      fromRounds ? `${fromRounds} → jerky` : 'Bottom round → jerky',
+      added ? `plus ${added} bottom round${added === 1 ? '' : 's'} from our cooler` : '',
+    ].filter(Boolean).join(' · ')])
   }
   return rows
 }

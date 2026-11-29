@@ -61,6 +61,8 @@ function smokeItems(raw: unknown, product: string): ValueAddItem[] {
   return asArr(raw).map(it => {
     const detail = [
       str(it.flavor) ? humanize(str(it.flavor)) : '',
+      // Beef jerky is ordered by the round, not the pound (2026-11-29).
+      Number(it.rounds) > 0 ? `${it.rounds} round${Number(it.rounds) === 1 ? '' : 's'}` : '',
       it.lbs ? `${it.lbs} lb` : '',
       str(it.cheese) ? `+${humanize(str(it.cheese))}` : '',
     ].filter(Boolean).join(' · ')
@@ -86,6 +88,7 @@ function sharedValueAdd(d: Json): ValueAddItem[] {
   out.push(...smokeItems(sh.brats,  'Brots'))
   out.push(...smokeItems(sh.summer, 'Summer Sausage'))
   out.push(...smokeItems(sh.jerky,  'Jerky'))
+  out.push(...smokeItems(sh.jerkyAdded, 'Jerky (our rounds)'))
   const hd = asObj(sh.hotDogs)
   if (Object.keys(hd).length) {
     const detail = [hd.lbs ? `${hd.lbs} lb` : '', str(hd.cheese) ? `+${humanize(str(hd.cheese))}` : ''].filter(Boolean).join(' · ')
