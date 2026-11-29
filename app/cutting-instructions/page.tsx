@@ -1188,7 +1188,7 @@ function v2CardPages(ci: RawInstruction, appointments: HarvestAppointment[], car
 
   // The packaging sheet is the same list the scanner checks off as packages
   // come over the scale, so it is built in one place for both.
-  const filteredPrs = buildPackList(d, species)
+  const filteredPrs = buildPackList(d, species).filter(pr => !pr.benchOnly)
   // The packer sees strips and filets where the order said T-bone, so the
   // reason rides under the Short Loin header as a note row (not a package).
   if (otm.converted || otmFlagOnly) {

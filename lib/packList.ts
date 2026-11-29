@@ -16,6 +16,11 @@ export type PackRow = {
   // A row that names a product or a batch rather than a primal — the sausage
   // and trim lines. The scanner's species prefix stays off these.
   noSpecies?:    boolean
+  // A note on the printed sheet, not a package to tick off at the bench.
+  printOnly?:    boolean
+  // A package the bench expects that the printed sheet leaves off — the
+  // smokehouse products, which print on the value-add page instead.
+  benchOnly?:    boolean
 }
 
 // Bagged trim (trim.dest === 'bag'): the customer takes their trim un-ground in
@@ -1013,14 +1018,16 @@ export function buildPackList(d: any, species: string): PackRow[] {
   const smokeRows = smokehouseRows(d.smokehouse, fmt, d)
   if (smokeRows.length) {
     filteredPrs.push({ sectionTitle: 'Smokehouse' })
-    // Each product gets a ruled blank for the raw trim weight going in — the
-    // number the making charge is billed on, which nothing captured before
-    // (Jill, 2026-07-27).
-    smokeRows.forEach(([l, v]) => filteredPrs.push({ cut: l, spec: v, writeIn: true }))
+    // The full orders live on the value-add page; packaging only needs the
+    // trim and rounds to hold back. Weights going in are recorded in the app
+    // on the smokehouse job when it runs, not on paper (Charlie, 2026-11-29).
+    filteredPrs.push({ cut: 'Orders', spec: 'See value-add page', printOnly: true })
+    // The products still go to the bench as write-in lines it can tick off.
+    smokeRows.forEach(([l, v]) => filteredPrs.push({ cut: l, spec: v, writeIn: true, benchOnly: true }))
     // Trim and round held back for the smokehouse, by source — jerky's pounds
     // come off the round, not the trim (Charlie, 2026-11-29).
     smokehouseSourceRows(d.smokehouse, d, isBeef)
-      .forEach(([l, v]) => filteredPrs.push({ cut: l, spec: v, isGrind: l === 'Trim' }))
+      .forEach(([l, v]) => filteredPrs.push({ cut: l, spec: v, isGrind: l === 'Trim', printOnly: true }))
   }
 
   // Bacon bought off the form at 90% of retail — any species, a beef order can
@@ -1129,7 +1136,7 @@ export function expectedLines(rows: PackRow[], species = ''): ExpectedLine[] {
   let section = ''
   for (const r of rows) {
     if (r.sectionTitle) { section = r.sectionTitle; continue }
-    if (r.isAddon) continue
+    if (r.isAddon || r.printOnly) continue
     const cut = String(r.cut ?? '').trim()
     if (!cut) continue
     const spec = String(r.spec ?? '')
