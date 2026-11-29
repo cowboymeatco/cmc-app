@@ -248,6 +248,55 @@ export function smokehouseTotalLbs(sm: any): number {
   return sum(sm.sticks) + sum(sm.brats) + sum(sm.summer) + sum(sm.jerky) + (Number(sm.hotDogs?.lbs) || 0)
 }
 
+// What the smokehouse draws from each source. Sticks, brots, summer and hot
+// dogs come out of the trim pile; jerky comes off the bottom round, so its
+// pounds are not trim to hold back. Counting them as trim overstated the
+// trim the cutter had to save (Charlie, 2026-11-29: "trim(Sticks, dogs,
+// summers, patties) and rounds(jerky)").
+type SmokeLine = { lbs?: unknown }
+type SmokeOrder = { sticks?: unknown; brats?: unknown; summer?: unknown; jerky?: unknown; hotDogs?: SmokeLine | null }
+const lbsOf = (items: unknown) => Array.isArray(items)
+  ? (items as SmokeLine[]).reduce((s, i) => s + (Number(i?.lbs) || 0), 0) : 0
+export function smokehouseTrimLbs(sm: SmokeOrder | null | undefined): number {
+  if (!sm) return 0
+  return lbsOf(sm.sticks) + lbsOf(sm.brats) + lbsOf(sm.summer) + (Number(sm.hotDogs?.lbs) || 0)
+}
+export function smokehouseJerkyLbs(sm: SmokeOrder | null | undefined): number {
+  return sm ? lbsOf(sm.jerky) : 0
+}
+
+// One line per source: the trim to hold back and what it makes, then the round
+// that goes to jerky. Patties ride on the trim line because they come out of
+// the same pile, though they're a share of it rather than pounds.
+export function smokehouseSourceRows(sm: SmokeOrder | null | undefined, data?: Record<string, unknown> | null, isBeef = false): Array<[string, string]> {
+  const rows: Array<[string, string]> = []
+  const s: SmokeOrder = sm ?? {}
+  const has = (items: unknown) => Array.isArray(items) && items.length > 0
+  const makes = [
+    has(s.sticks) ? 'sticks' : '',
+    has(s.brats) ? 'brots' : '',
+    has(s.summer) ? 'summer' : '',
+    s.hotDogs && Object.keys(s.hotDogs).length ? 'hot dogs' : '',
+  ].filter(Boolean)
+  const pattyRow = isBeef ? beefTrimPackRows(data?.trim).find(([l]) => l === 'Patties') : undefined
+  const pattyAmt = pattyRow ? pattyRow[1].split(' · ').pop() : ''
+  const trimLbs = smokehouseTrimLbs(sm)
+  if (makes.length || (trimLbs > 0 && pattyAmt)) {
+    rows.push(['Trim', [
+      trimLbs > 0 ? `Save ${+trimLbs.toFixed(1)} lbs` : '',
+      makes.join(', '),
+      pattyAmt ? `patties ${pattyAmt}` : '',
+    ].filter(Boolean).join(' · ')])
+  }
+  const jerkyLbs = smokehouseJerkyLbs(sm)
+  if (jerkyLbs > 0 || has(s.jerky)) {
+    rows.push(['Rounds', ['Bottom round · jerky', jerkyLbs > 0 ? `${+jerkyLbs.toFixed(1)} lbs` : ''].filter(Boolean).join(' · ')])
+  } else if (roundJerkyOrders(data ?? null).length) {
+    rows.push(['Rounds', 'Jerky · whole primal, no set weight'])
+  }
+  return rows
+}
+
 // Everything weighed as it goes in — curing (bacon, cured hams), sausage work,
 // and plain grinding. Billing is on the raw weight, which nothing captured, so
 // each of these gets a blank to write on. Driven off the order, so a customer
@@ -923,10 +972,10 @@ export function buildPackList(d: any, species: string): PackRow[] {
     // number the making charge is billed on, which nothing captured before
     // (Jill, 2026-07-27).
     smokeRows.forEach(([l, v]) => filteredPrs.push({ cut: l, spec: v, writeIn: true }))
-    const totalLbs = smokehouseTotalLbs(d.smokehouse)
-    if (totalLbs > 0) {
-      filteredPrs.push({ cut: 'Trim to save', spec: `${+totalLbs.toFixed(1)} lbs total for the smokehouse`, isGrind: true })
-    }
+    // Trim and round held back for the smokehouse, by source — jerky's pounds
+    // come off the round, not the trim (Charlie, 2026-11-29).
+    smokehouseSourceRows(d.smokehouse, d, isBeef)
+      .forEach(([l, v]) => filteredPrs.push({ cut: l, spec: v, isGrind: l === 'Trim' }))
   }
 
   // Bacon bought off the form at 90% of retail — any species, a beef order can

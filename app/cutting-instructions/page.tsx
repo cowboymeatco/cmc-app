@@ -11,7 +11,7 @@ import { isLegacyFileCard, formatBytes as fmtBytes, type CutSheetFile } from '@/
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
-import { applyAgeRule, hasBoneInShortLoin, buildPackList, BONE_IN_FILET_THICKNESS, baggedTrimPackRows, loinFields, mergeSides, shoulderFields, EIGHTHS, FMT_OVERRIDES, STEAK_STANDARDS, bagSizeLabel, baggedTrimCutterRows, beefTrimCutterRows, beefTrimPackRows, beefTrimRows, bellyRows, bellyWord, brisketLabel, fracThick, hamCut, hamLine, hamRows, hamStyleWord, hockStyle, isWholeAnimal, lgTrimLabel, porkTrimCutterRows, porkTrimRows, rawWeighIn, ribeyeAdds, roastOr, roastText, sidePair, smokehouseRows, smokehouseTotalLbs, stdThick, trimIsBagged, trimSplitOf, v2fmt } from '@/lib/packList'
+import { applyAgeRule, hasBoneInShortLoin, buildPackList, BONE_IN_FILET_THICKNESS, baggedTrimPackRows, loinFields, mergeSides, shoulderFields, EIGHTHS, FMT_OVERRIDES, STEAK_STANDARDS, bagSizeLabel, baggedTrimCutterRows, beefTrimCutterRows, beefTrimPackRows, beefTrimRows, bellyRows, bellyWord, brisketLabel, fracThick, hamCut, hamLine, hamRows, hamStyleWord, hockStyle, isWholeAnimal, lgTrimLabel, porkTrimCutterRows, porkTrimRows, rawWeighIn, ribeyeAdds, roastOr, roastText, sidePair, smokehouseRows, smokehouseSourceRows, stdThick, trimIsBagged, trimSplitOf, v2fmt } from '@/lib/packList'
 
 interface RawInstruction {
   id:         string
@@ -863,9 +863,9 @@ function renderV2Detail(ci: RawInstruction) {
           {smokehouseRows(d.smokehouse, v2fmt, d).map(([label, value], i) => (
             <V2Field key={i} label={label} value={value} />
           ))}
-          {smokehouseTotalLbs(d.smokehouse) > 0 && (
-            <V2Field label="Trim to save" value={`${+smokehouseTotalLbs(d.smokehouse).toFixed(1)} lbs total`} />
-          )}
+          {smokehouseSourceRows(d.smokehouse, d, isBeef).map(([label, value], i) => (
+            <V2Field key={`src${i}`} label={label} value={value} />
+          ))}
         </V2Section>
       )}
 
@@ -1167,10 +1167,11 @@ function v2CardPages(ci: RawInstruction, appointments: HarvestAppointment[], car
   // 2026-11-29: one line and the trim to save here, the rest for Chris).
   const smokeCardRows = smokehouseRows(d.smokehouse, fmt, d)
   if (smokeCardRows.length) {
-    const totalLbs = smokehouseTotalLbs(d.smokehouse)
+    // Trim and round to hold back, by source: jerky's pounds come off the
+    // bottom round, so they are not trim (Charlie, 2026-11-29).
     cutSections += sec('Smokehouse', [
       row('Orders', 'See value-add page'),
-      totalLbs > 0 ? row('Trim to save', `${+totalLbs.toFixed(1)} lbs total`) : '',
+      ...smokehouseSourceRows(d.smokehouse, d, isBeef).map(([l, v]) => row(l, v)),
     ].join(''))
   }
 
@@ -1385,10 +1386,14 @@ function v2CardPages(ci: RawInstruction, appointments: HarvestAppointment[], car
   // the primals (beef bacon, cured hams, seasoned roasts, sausage, patties).
   // The cut card still names those cuts, since the cutter is the one who sets
   // them aside (Charlie, 2026-11-29: "That way Chris gets his marching orders").
-  const vaSmokeTotal = smokehouseTotalLbs(d.smokehouse)
+  const vaSources = smokehouseSourceRows(d.smokehouse, d, isBeef)
   // Jerky ordered on the round already prints in the smokehouse rows, so only
   // the non-smokehouse lines come from the report's extractor.
-  const vaOther = extractValueAdd(species, { ...(ci.data ?? {}), smokehouse: null }).filter(it => it.category !== 'Smokehouse')
+  // Seasoned roasts, ribeye and short ribs are the packagers' job, not Chris's,
+  // so they stay off this page; the packaging sheet still carries them
+  // (Charlie, 2026-11-29).
+  const vaOther = extractValueAdd(species, { ...(ci.data ?? {}), smokehouse: null })
+    .filter(it => it.category !== 'Smokehouse' && !/^seasoned\b/i.test(it.product))
   const vaPatties = isBeef ? beefTrimPackRows(d.trim).filter(([l]) => l === 'Patties') : []
   const hasValueAdd = smokeCardRows.length > 0 || vaOther.length > 0 || vaPatties.length > 0
   // Jerky reads as one order: the round it's cut from becomes the first line
@@ -1412,8 +1417,17 @@ function v2CardPages(ci: RawInstruction, appointments: HarvestAppointment[], car
   // Each product's name prints once, on its first line, so a flavor list
   // reads as one group rather than a column of repeats.
   const vaGrouped = vaSmokeRows.map(([l, v], i): [string, string] => [i > 0 && vaSmokeRows[i - 1][0] === l ? '' : l, v])
-  const vaRow = (label: string, value: string) =>
-    `<tr><td style="padding:5px 10px;color:#75471B;font-size:18px;width:230px;vertical-align:top;border-bottom:1px solid #eee">${esc(label)}</td>
+  // Each product batch gets its own color down the left edge, carried through
+  // its flavor lines, so Chris can find a batch at a glance (Charlie,
+  // 2026-11-29). Keyed on the product, and on the category for cut-floor items.
+  const VA_COLORS: Record<string, string> = {
+    'Snack Sticks': '#B3261E', 'Brots': '#D9822B', 'Summer Sausage': '#6A3D9A',
+    'Jerky': '#7A4A1E', 'Hot Dogs': '#1F5FA8',
+    'Bacon': '#C2185B', 'Ham': '#2E7D32', 'Cured': '#00838F', 'Smoked': '#5D4037',
+    'Sausage': '#9E7C0C', 'Specialty': '#455A64', 'Fresh': '#558B2F', 'Patties': '#AD1457',
+  }
+  const vaRow = (label: string, value: string, color = '') =>
+    `<tr><td style="padding:5px 10px;color:${color || '#75471B'};font-size:18px;width:230px;vertical-align:top;border-bottom:1px solid #eee;${color ? `border-left:8px solid ${color};font-weight:bold;` : ''}">${esc(label)}</td>
        <td style="padding:5px 10px;font-size:24px;font-weight:600;vertical-align:top;border-bottom:1px solid #eee;border-left:1px solid #eee">${esc(value)}</td></tr>`
   const vaSec = (title: string, rows: string) => !rows ? '' :
     `<div style="break-inside:avoid;margin-bottom:12px">
@@ -1435,12 +1449,14 @@ function v2CardPages(ci: RawInstruction, appointments: HarvestAppointment[], car
   ${notesMark}
   <div style="column-count:2;column-gap:16px">
     ${vaSec('Smokehouse', [
-      ...vaGrouped.map(([l, v]) => vaRow(l, v)),
-      vaSmokeTotal > 0 ? vaRow('Trim to save', `${+vaSmokeTotal.toFixed(1)} lbs total`) : '',
+      ...vaGrouped.map(([l, v], i) => vaRow(l, v, VA_COLORS[vaSmokeRows[i][0]] ?? '')),
+    ].join(''))}
+    ${vaSec('Sources', [
+      ...vaSources.map(([l, v]) => vaRow(l, v)),
     ].join(''))}
     ${vaSec('From the Cut Floor', [
-      ...vaOther.map(it => vaRow(it.product, [it.detail, (it.qty ?? 1) > 1 ? `×${it.qty}` : ''].filter(Boolean).join(' · ') || 'Yes')),
-      ...vaPatties.map(([l, v]) => vaRow(l, v)),
+      ...vaOther.map(it => vaRow(it.product, [it.detail, (it.qty ?? 1) > 1 ? `×${it.qty}` : ''].filter(Boolean).join(' · ') || 'Yes', VA_COLORS[it.category] ?? '')),
+      ...vaPatties.map(([l, v]) => vaRow(l, v, VA_COLORS.Patties)),
     ].join(''))}
   </div>
 </div>`
