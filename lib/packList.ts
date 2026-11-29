@@ -322,21 +322,19 @@ export function smokehouseSourceRows(sm: SmokeOrder | null | undefined, data?: R
   const pattyAmt = pattyRow ? pattyRow[1].split(' · ').pop() : ''
   const trimLbs = smokehouseTrimLbs(sm)
   if (makes.length || trimLbs > 0) {
-    rows.push(['Trim', [
-      trimLbs > 0 ? `Save ${+trimLbs.toFixed(1)} lbs` : '',
-      makes.join(', '),
-    ].filter(Boolean).join(' · ')])
+    // Just the weight; the products are on the value-add page (Charlie, 2026-11-29).
+    rows.push(['Trim', trimLbs > 0 ? `${+trimLbs.toFixed(1)} lbs` : makes.join(', ')])
   }
   // Which rounds go to jerky, named, with no pounds: a round's yield isn't
   // known until it's cut (Charlie, 2026-11-29).
+  // Only which primals go, not how many or the cooler top-up: the round rows
+  // and Chris's page carry the rest (Charlie, 2026-11-29).
   const fromRounds = jerkyRoundSource(data)
-  const added = (Array.isArray((s as { jerkyAdded?: unknown }).jerkyAdded) ? (s as { jerkyAdded: Array<{ rounds?: unknown }> }).jerkyAdded : [])
-    .reduce((n, it) => n + (Number(it?.rounds) || 1), 0)
-  if (fromRounds || added || has(s.jerky)) {
-    rows.push(['Rounds', [
-      fromRounds ? `${fromRounds} → jerky` : 'Bottom round → jerky',
-      added ? `plus ${added} bottom round${added === 1 ? '' : 's'} from our cooler` : '',
-    ].filter(Boolean).join(' · ')])
+  if (fromRounds || has(s.jerky)) {
+    const all = /^All/.test(fromRounds)
+    const bottom = !fromRounds || all || /bottom/i.test(fromRounds)
+    const top = all || /top/i.test(fromRounds)
+    rows.push(['Rounds', `${bottom && top ? 'Bottom and top round' : top ? 'Top round' : 'Bottom round'} → jerky`])
   }
   // Patties are weighed out last, from what's left once everything above is
   // out, so they get their own line at the bottom (Charlie, 2026-11-29).
@@ -742,8 +740,10 @@ export function buildPackList(d: any, species: string): PackRow[] {
   const adds  = (arr: string[]) => arr?.length ? arr.map(fmt).join(', ') : ''
   // Jill's wording: a kept-whole rack reads "Frenched Rack of Lamb/Goat"
   const rackDisplay = (v?: string) => v === 'whole-rack' ? `Frenched Rack of ${sp === 'goat' ? 'Goat' : 'Lamb'}` : fmt(v ?? '')
+  // Packaging only needs to know the round went to jerky; the flavor is on
+  // the value-add page (Charlie, 2026-11-29).
   const roundOne = (r: any, perHalf = false) => r?.cut === 'jerky'
-    ? `Jerky${r.jerkyFlavor ? ` — ${fmt(r.jerkyFlavor)}` : ''}`
+    ? 'Jerky'
     : roastOr(r?.cut, r?.roastCount, c => withT(c, r?.thickness ?? ''), perHalf)
 
   // ── Page 2: Packaging Sheet ───────────────────────────────────────────────
