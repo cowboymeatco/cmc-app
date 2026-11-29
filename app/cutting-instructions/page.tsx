@@ -1391,6 +1391,27 @@ function v2CardPages(ci: RawInstruction, appointments: HarvestAppointment[], car
   const vaOther = extractValueAdd(species, { ...(ci.data ?? {}), smokehouse: null }).filter(it => it.category !== 'Smokehouse')
   const vaPatties = isBeef ? beefTrimPackRows(d.trim).filter(([l]) => l === 'Patties') : []
   const hasValueAdd = smokeCardRows.length > 0 || vaOther.length > 0 || vaPatties.length > 0
+  // Jerky reads as one order: the round it's cut from becomes the first line
+  // under Jerky instead of a separate "Jerky — flavor" line at the top, and the
+  // top-up answer sits with it. Ordering jerky in the Smokehouse step takes the
+  // bottom round, so the round is the source, not a second order (Charlie,
+  // 2026-11-29). A card from before that change, with jerky on the round only,
+  // still says what the round makes.
+  const vaSmokeRows = (() => {
+    const fromRound = smokeCardRows.filter(([, v]) => v.startsWith('From the round'))
+    const rest = smokeCardRows.filter(([, v]) => !v.startsWith('From the round'))
+      .map(([l, v]): [string, string] => l === 'Jerky Shortfall' ? ['Jerky', `If the round runs short: ${v}`] : [l, v])
+    if (!fromRound.length) return rest
+    const ordered = rest.some(([l, v]) => l === 'Jerky' && !v.startsWith('If the round'))
+    const source: Array<[string, string]> = ordered
+      ? [['Jerky', 'Source: their bottom round']]
+      : fromRound.map(([l]): [string, string] => ['Jerky', `${l.replace(/^Jerky — /, '') || 'Jerky'} · their bottom round, whole primal, no set weight`])
+    const at = rest.findIndex(([l]) => l === 'Jerky' || l === 'Hot Dogs')
+    return at < 0 ? [...rest, ...source] : [...rest.slice(0, at), ...source, ...rest.slice(at)]
+  })()
+  // Each product's name prints once, on its first line, so a flavor list
+  // reads as one group rather than a column of repeats.
+  const vaGrouped = vaSmokeRows.map(([l, v], i): [string, string] => [i > 0 && vaSmokeRows[i - 1][0] === l ? '' : l, v])
   const vaRow = (label: string, value: string) =>
     `<tr><td style="padding:5px 10px;color:#75471B;font-size:18px;width:230px;vertical-align:top;border-bottom:1px solid #eee">${esc(label)}</td>
        <td style="padding:5px 10px;font-size:24px;font-weight:600;vertical-align:top;border-bottom:1px solid #eee;border-left:1px solid #eee">${esc(value)}</td></tr>`
@@ -1414,7 +1435,7 @@ function v2CardPages(ci: RawInstruction, appointments: HarvestAppointment[], car
   ${notesMark}
   <div style="column-count:2;column-gap:16px">
     ${vaSec('Smokehouse', [
-      ...smokeCardRows.map(([l, v]) => vaRow(l, v)),
+      ...vaGrouped.map(([l, v]) => vaRow(l, v)),
       vaSmokeTotal > 0 ? vaRow('Trim to save', `${+vaSmokeTotal.toFixed(1)} lbs total`) : '',
     ].join(''))}
     ${vaSec('From the Cut Floor', [
