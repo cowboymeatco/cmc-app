@@ -1174,14 +1174,15 @@ function v2CardPages(ci: RawInstruction, appointments: HarvestAppointment[], car
 
   // A "no thanks" is an answered question, not an instruction — printing it just
   // costs the cutter a section to read past (Charlie, 2026-07-22). Only a yes
-  // earns space, and any notes ride along with it.
+  // earns space. The customer's own words go on the notes page, not here: a long
+  // note broke the card's layout, and capping what customers write was the
+  // other choice (Charlie, 2026-11-29: "All comments go on a 3rd page").
   if (d.specialty?.interest === 'yes') {
     cutSections += sec('Specialty Items', [
       row('Interested', 'Yes'),
-      d.specialty.notes ? row('Notes', d.specialty.notes) : '',
+      d.specialty.notes ? row('Notes', 'See notes page') : '',
     ].join(''))
   }
-  if (d.notes) cutSections += sec('Special Notes', row('Notes', d.notes))
 
   // The packaging sheet is the same list the scanner checks off as packages
   // come over the scale, so it is built in one place for both.
@@ -1348,6 +1349,36 @@ function v2CardPages(ci: RawInstruction, appointments: HarvestAppointment[], car
        </div>`
     : ''
 
+  // Every customer comment prints on a page of its own after the packaging
+  // sheet, at whatever length they wrote it, so the cut card and packaging
+  // sheet keep their layout. A loose extra page is easy to miss, so both of
+  // those pages carry a mark that one is coming.
+  const specialtyNote = d.specialty?.interest === 'yes' ? String(d.specialty?.notes ?? '').trim() : ''
+  const hasNotes = !!(String(notes ?? '').trim() || specialtyNote)
+  const notesMark = hasNotes
+    ? `<div style="border:3px solid #1A0A04;padding:4px 12px;font-size:19px;font-weight:bold;letter-spacing:0.08em;margin-bottom:8px">
+         SEE NOTES PAGE — THE CUSTOMER LEFT NOTES ON THIS ORDER
+       </div>`
+    : ''
+  const noteBlock = (title: string, text: string) => text
+    ? `<div style="border:1.5px solid #C9A882;padding:10px 14px;margin-bottom:12px">
+         <div style="font-size:13px;color:#75471B;text-transform:uppercase;letter-spacing:0.1em;margin-bottom:6px">${title}</div>
+         <div style="font-size:22px;line-height:1.35;white-space:pre-wrap">${esc(text)}</div>
+       </div>`
+    : ''
+  const notesPage = (last: boolean) => !hasNotes ? '' : `
+<!-- NOTES PAGE -->
+<div class="page notespage${last ? '' : ' pagebreak'}">
+  ${hdr('Notes', `<div style="background:#F2E8D9;padding:4px 10px 2px;text-align:center"><div style="width:150px;margin:0 auto">${ciBarcode}</div></div>`)}
+  <div style="display:flex;align-items:flex-start;gap:14px;margin-bottom:10px">
+    <div style="flex:1;min-width:0;font-size:30px;font-weight:bold">${esc(d.customerName ?? '—')}
+      <span style="font-size:22px;color:#75471B;margin-left:12px;white-space:nowrap">${esc(species)}${d.portion ? ' · ' + esc(fmt(d.portion)) : ''}</span></div>
+    ${transportBadge ? `<div style="flex:none">${transportBadge}</div>` : ''}
+  </div>
+  ${noteBlock('Special Notes', String(notes ?? '').trim())}
+  ${noteBlock('Specialty Items Request', specialtyNote)}
+</div>`
+
   const infoGrid = (carcass: CarcassInfo) =>
     `<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:0;border:1.5px solid #C9A882;margin-bottom:8px">
        <div style="padding:6px 11px;border-right:1px solid #C9A882;position:relative">
@@ -1502,7 +1533,7 @@ function v2CardPages(ci: RawInstruction, appointments: HarvestAppointment[], car
   // Only the very last page of the whole document skips the break; in a batch,
   // every earlier card still has to break before the next one starts. A herd
   // sheet's animal list comes after its packaging sheet, so that always breaks.
-  const last = isLastCard && ci_ === carcasses.length - 1 && !herdN
+  const last = isLastCard && ci_ === carcasses.length - 1 && !herdN && !hasNotes
   return `
 <!-- PAGE 1: CUT CARD — 3-column section layout -->
 <div class="page pagebreak">
@@ -1515,6 +1546,7 @@ function v2CardPages(ci: RawInstruction, appointments: HarvestAppointment[], car
   ${herdBand}
   ${unassignedBand(carcass)}
   ${grindBand}
+  ${notesMark}
   ${infoGrid(carcass)}
   <div class="cutcols" style="column-count:3;column-gap:14px">
     ${cutSections}
@@ -1527,6 +1559,7 @@ function v2CardPages(ci: RawInstruction, appointments: HarvestAppointment[], car
   ${herdBand}
   ${unassignedBand(carcass)}
   ${grindBand}
+  ${notesMark}
   ${scaleLabelBand}
   ${/* Scanning this at the packing scanner opens the customer's session under
        this exact name — no typing, and the slip in hand is the check that the
@@ -1562,7 +1595,6 @@ function v2CardPages(ci: RawInstruction, appointments: HarvestAppointment[], car
   <div class="packgrid" style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px">
     ${packCols.map(col => `<div class="packcol">${col.length ? buildPackTable(col) : ''}</div>`).join('')}
   </div>
-  ${notes ? `<div style="margin-top:10px;border:1px solid #C9A882;padding:8px"><div style="font-size:12px;color:#75471B;text-transform:uppercase;letter-spacing:0.1em;margin-bottom:4px">Special Notes</div><div style="font-size:18px">${notes}</div></div>` : ''}
   <div style="margin-top:auto;padding-top:18px;display:grid;grid-template-columns:1fr 1fr;gap:20px">
     <div style="border-top:1px solid #888;padding-top:5px;font-size:13px;color:#75471B;text-transform:uppercase;letter-spacing:0.08em">Packed by / Date</div>
     ${
@@ -1581,7 +1613,7 @@ function v2CardPages(ci: RawInstruction, appointments: HarvestAppointment[], car
     }
   </div>
 </div>`
-}).join('\n') + animalList(isLastCard)
+}).join('\n') + animalList(isLastCard && !hasNotes) + notesPage(isLastCard)
 }
 
 // The document shell every printed card sits in. Landscape matches the wall
