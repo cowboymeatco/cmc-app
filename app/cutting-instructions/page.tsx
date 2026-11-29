@@ -6,6 +6,7 @@ import { makeCode39Barcode } from '@/lib/label'
 import { QBO_SERVICE_ITEMS } from '@/lib/billingRules'
 import { labelKey } from '@/lib/producerLabels'
 import { ownerText, ownerMatches, ownerMatchName, deliveryText, transportMark } from '@/lib/ownerDelivery'
+import { extractValueAdd } from '@/lib/valueAdd'
 import { isLegacyFileCard, formatBytes as fmtBytes, type CutSheetFile } from '@/lib/cutSheetFiles'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -1161,15 +1162,16 @@ function v2CardPages(ci: RawInstruction, appointments: HarvestAppointment[], car
 
   // Smokehouse on the CUTTER's page too — they're the ones deciding what goes
   // to the grind bucket, so they need the trim total before it's all ground.
-  {
-    const smokeCardRows = smokehouseRows(d.smokehouse, fmt, d)
-    if (smokeCardRows.length) {
-      const totalLbs = smokehouseTotalLbs(d.smokehouse)
-      cutSections += sec('Smokehouse', [
-        ...smokeCardRows.map(([l, v]) => row(l, v)),
-        totalLbs > 0 ? row('Trim to save', `${+totalLbs.toFixed(1)} lbs total`) : '',
-      ].join(''))
-    }
+  // The flavors and pounds themselves are value add's orders, so they moved to
+  // the value-add page; a loaded order shrank the cut card's type (Charlie,
+  // 2026-11-29: one line and the trim to save here, the rest for Chris).
+  const smokeCardRows = smokehouseRows(d.smokehouse, fmt, d)
+  if (smokeCardRows.length) {
+    const totalLbs = smokehouseTotalLbs(d.smokehouse)
+    cutSections += sec('Smokehouse', [
+      row('Orders', 'See value-add page'),
+      totalLbs > 0 ? row('Trim to save', `${+totalLbs.toFixed(1)} lbs total`) : '',
+    ].join(''))
   }
 
   // A "no thanks" is an answered question, not an instruction — printing it just
@@ -1378,6 +1380,50 @@ function v2CardPages(ci: RawInstruction, appointments: HarvestAppointment[], car
   ${noteBlock('Specialty Items Request', specialtyNote)}
 </div>`
 
+  // Value add's own page: everything on the order that leaves the cut floor for
+  // Chris's lane — the smokehouse block in full, plus the value-add picked on
+  // the primals (beef bacon, cured hams, seasoned roasts, sausage, patties).
+  // The cut card still names those cuts, since the cutter is the one who sets
+  // them aside (Charlie, 2026-11-29: "That way Chris gets his marching orders").
+  const vaSmokeTotal = smokehouseTotalLbs(d.smokehouse)
+  // Jerky ordered on the round already prints in the smokehouse rows, so only
+  // the non-smokehouse lines come from the report's extractor.
+  const vaOther = extractValueAdd(species, { ...(ci.data ?? {}), smokehouse: null }).filter(it => it.category !== 'Smokehouse')
+  const vaPatties = isBeef ? beefTrimPackRows(d.trim).filter(([l]) => l === 'Patties') : []
+  const hasValueAdd = smokeCardRows.length > 0 || vaOther.length > 0 || vaPatties.length > 0
+  const vaRow = (label: string, value: string) =>
+    `<tr><td style="padding:5px 10px;color:#75471B;font-size:18px;width:230px;vertical-align:top;border-bottom:1px solid #eee">${esc(label)}</td>
+       <td style="padding:5px 10px;font-size:24px;font-weight:600;vertical-align:top;border-bottom:1px solid #eee;border-left:1px solid #eee">${esc(value)}</td></tr>`
+  const vaSec = (title: string, rows: string) => !rows ? '' :
+    `<div style="break-inside:avoid;margin-bottom:12px">
+       <div style="background:#351E0E;color:#F2E8D9;padding:5px 12px;font-size:19px;letter-spacing:0.12em;text-transform:uppercase;font-weight:bold">${title}</div>
+       <table style="width:100%;border-collapse:collapse;border:1px solid #e0d5c8">${rows}</table>
+     </div>`
+  const valueAddPage = (last: boolean) => !hasValueAdd ? '' : `
+<!-- VALUE-ADD PAGE -->
+<div class="page valueaddpage${last ? '' : ' pagebreak'}">
+  ${hdr('Value Add', `<div style="background:#F2E8D9;padding:4px 10px 2px;text-align:center"><div style="width:150px;margin:0 auto">${ciBarcode}</div></div>`)}
+  <div style="display:flex;align-items:flex-start;gap:14px;margin-bottom:10px">
+    <div style="flex:1;min-width:0">
+      <div style="font-size:30px;font-weight:bold">${esc(d.customerName ?? '—')}
+        <span style="font-size:22px;color:#75471B;margin-left:12px;white-space:nowrap">${esc(species)}${d.portion ? ' · ' + esc(fmt(d.portion)) : ''}</span></div>
+      <div style="font-size:16px;color:#555;margin-top:4px">Harvested <span style="font-weight:bold;color:#1A0A04">${esc(harvestDate)}</span>${herdN ? ` · <span style="font-weight:bold;color:#1A0A04">${herdN} animals</span> — quantities are per animal` : ''}</div>
+    </div>
+    ${transportBadge ? `<div style="flex:none">${transportBadge}</div>` : ''}
+  </div>
+  ${notesMark}
+  <div style="column-count:2;column-gap:16px">
+    ${vaSec('Smokehouse', [
+      ...smokeCardRows.map(([l, v]) => vaRow(l, v)),
+      vaSmokeTotal > 0 ? vaRow('Trim to save', `${+vaSmokeTotal.toFixed(1)} lbs total`) : '',
+    ].join(''))}
+    ${vaSec('From the Cut Floor', [
+      ...vaOther.map(it => vaRow(it.product, [it.detail, (it.qty ?? 1) > 1 ? `×${it.qty}` : ''].filter(Boolean).join(' · ') || 'Yes')),
+      ...vaPatties.map(([l, v]) => vaRow(l, v)),
+    ].join(''))}
+  </div>
+</div>`
+
   const infoGrid = (carcass: CarcassInfo) =>
     `<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:0;border:1.5px solid #C9A882;margin-bottom:8px">
        <div style="padding:6px 11px;border-right:1px solid #C9A882;position:relative">
@@ -1532,7 +1578,7 @@ function v2CardPages(ci: RawInstruction, appointments: HarvestAppointment[], car
   // Only the very last page of the whole document skips the break; in a batch,
   // every earlier card still has to break before the next one starts. A herd
   // sheet's animal list comes after its packaging sheet, so that always breaks.
-  const last = isLastCard && ci_ === carcasses.length - 1 && !herdN && !hasNotes
+  const last = isLastCard && ci_ === carcasses.length - 1 && !herdN && !hasNotes && !hasValueAdd
   return `
 <!-- PAGE 1: CUT CARD — 3-column section layout -->
 <div class="page pagebreak">
@@ -1612,7 +1658,7 @@ function v2CardPages(ci: RawInstruction, appointments: HarvestAppointment[], car
     }
   </div>
 </div>`
-}).join('\n') + animalList(isLastCard && !hasNotes) + notesPage(isLastCard)
+}).join('\n') + valueAddPage(isLastCard && !herdN && !hasNotes) + animalList(isLastCard && !hasNotes) + notesPage(isLastCard)
 }
 
 // The document shell every printed card sits in. Landscape matches the wall
