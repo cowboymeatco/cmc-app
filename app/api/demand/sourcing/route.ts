@@ -23,6 +23,7 @@ const bad = (msg: string, status = 400) => NextResponse.json({ error: msg }, { s
 /** What each field may hold. A typo should bounce, not quietly price a carcass at $3,000/lb. */
 const LIMITS: Record<SettingField, { min: number; max: number; label: string }> = {
   animal_cost_per_hang_lb: { min: 0.01, max: 50,   label: 'Animal cost per hanging lb' },
+  animal_cost_per_head:    { min: 1,    max: 20000, label: 'Animal cost per head' },
   hang_weight_lbs:         { min: 20,   max: 2000, label: 'Carcass weight' },
   boxed_price_per_lb:      { min: 0.01, max: 200,  label: 'Boxed price per lb' },
   boxed_yield:             { min: 0.1,  max: 1.5,  label: 'Boxed yield (retail lb per boxed lb)' },

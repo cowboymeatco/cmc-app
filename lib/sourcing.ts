@@ -70,11 +70,11 @@ export interface YieldBasis {
   avg_carcass_lbs: number | null; computed_at: string
 }
 export const SETTING_FIELDS = [
-  'animal_cost_per_hang_lb', 'hang_weight_lbs', 'boxed_price_per_lb', 'boxed_yield', 'yield_pct_override',
+  'animal_cost_per_hang_lb', 'animal_cost_per_head', 'hang_weight_lbs', 'boxed_price_per_lb', 'boxed_yield', 'yield_pct_override',
 ] as const
 export type SettingField = typeof SETTING_FIELDS[number]
 /** Fields set once per species; the rest are set per subprimal. */
-export const SPECIES_FIELDS: SettingField[] = ['animal_cost_per_hang_lb', 'hang_weight_lbs']
+export const SPECIES_FIELDS: SettingField[] = ['animal_cost_per_hang_lb', 'animal_cost_per_head', 'hang_weight_lbs']
 export interface CutSetting {
   species: string; subprimal: string; field: SettingField; value: number
   updated_by: string | null; updated_at: string
@@ -116,7 +116,11 @@ export interface SpeciesSourcing {
   hangWeight: number | null
   hangWeightBasis: 'set' | 'measured' | null
   band: Band | null
+  /** Animal $ per hanging lb: set per lb, or a per-head price ÷ the planning carcass weight. */
   animalCost: number | null
+  animalCostBasis: 'per_lb' | 'per_head' | null
+  /** The per-head price, when that is how this species is priced. */
+  animalCostPerHead: number | null
   /** Animal $ per retail lb, the same for every subprimal: animal cost ÷ cut-out. */
   animalCostPerRetailLb: number | null
   cutoutPct: number | null
@@ -183,7 +187,12 @@ export function buildSourcing(args: {
     const measuredWeight = b?.avg_carcass_lbs != null && b.avg_carcass_lbs > 0 ? Number(b.avg_carcass_lbs) : null
     const hangWeight = setWeight ?? measuredWeight
     const band = hangWeight ? bandOf(sp, hangWeight) : null
-    const animalCost = set(sp, '', 'animal_cost_per_hang_lb')
+    // Beef is priced per hanging lb; hogs and lambs per head (Charlie,
+    // 2026-11-29), spread over the planning carcass weight.
+    const costPerLb = set(sp, '', 'animal_cost_per_hang_lb')
+    const costPerHead = set(sp, '', 'animal_cost_per_head')
+    const animalCost = costPerLb ?? (costPerHead != null && hangWeight ? costPerHead / hangWeight : null)
+    const animalCostBasis = costPerLb != null ? 'per_lb' : animalCost != null ? 'per_head' : null
 
     // One row per subprimal, in map order, primal by primal.
     const subs = new Map<string, { primal: string; plus: string[] }>()
@@ -246,7 +255,7 @@ export function buildSourcing(args: {
     out.push({
       species: sp, hangWeight: hangWeight != null ? Math.round(hangWeight) : null,
       hangWeightBasis: setWeight != null ? 'set' : measuredWeight != null ? 'measured' : null,
-      band, animalCost,
+      band, animalCost: animalCost != null ? r2(animalCost) : null, animalCostBasis, animalCostPerHead: costPerHead,
       animalCostPerRetailLb: animalCostPerRetailLb != null ? r2(animalCostPerRetailLb) : null,
       cutoutPct: b ? r2(Number(b.cutout_pct)) : null,
       sessions: b?.sessions ?? 0, computedAt: b?.computed_at ?? null,
@@ -264,7 +273,7 @@ export function withoutCosts(s: Sourcing): Sourcing {
   return {
     unmapped: s.unmapped,
     species: s.species.map(sp => ({
-      ...sp, animalCost: null, animalCostPerRetailLb: null,
+      ...sp, animalCost: null, animalCostBasis: null, animalCostPerHead: null, animalCostPerRetailLb: null,
       subprimals: sp.subprimals.map(r => ({
         ...r, boxedPrice: null, boxedCostPerRetailLb: null,
         animalCostPerRetailLb: null, breakEvenBoxedPrice: null, cheaper: null,

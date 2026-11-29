@@ -485,8 +485,15 @@ function SpeciesBlock({ sp, costs, showAll, onSet }: {
         {costs && (
           <span style={{ color: C.lightBrown, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
             Animal cost
-            <NumBox value={sp.animalCost} placeholder="not set" width={70} prefix="$" onSave={v => onSet(sp.species, '', 'animal_cost_per_hang_lb', v)} />
-            / hanging lb, all in
+            {sp.species === 'Beef'
+              ? <>
+                  <NumBox value={sp.animalCost} placeholder="not set" width={70} prefix="$" onSave={v => onSet(sp.species, '', 'animal_cost_per_hang_lb', v)} />
+                  / hanging lb, all in
+                </>
+              : <>
+                  <NumBox value={sp.animalCostPerHead} placeholder="not set" width={70} prefix="$" onSave={v => onSet(sp.species, '', 'animal_cost_per_head', v)} />
+                  / head{sp.animalCostBasis === 'per_head' && sp.animalCost != null && <> = {money(sp.animalCost)} / hanging lb at {sp.hangWeight} lb</>}
+                </>}
           </span>
         )}
       </div>

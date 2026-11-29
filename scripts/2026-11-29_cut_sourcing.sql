@@ -17,7 +17,8 @@
 --                        pound, measured on our own clean cutting sessions,
 --                        overall and by carcass size band. Written ONLY by
 --                        refresh_cut_source_yields(); never edited by hand.
---   cut_source_settings  the numbers a person sets: animal cost per hanging lb,
+--   cut_source_settings  the numbers a person sets: animal cost (beef per
+--                        hanging lb, hogs and lambs per head),
 --                        planning hang weight, boxed price quotes, boxed yield
 --                        (retail lb per boxed lb), and any yield override.
 --                        The page writes these through /api/demand/sourcing.
@@ -100,6 +101,7 @@ create table if not exists public.cut_source_settings (
   subprimal   text not null default '',
   field       text not null check (field in (
                 'animal_cost_per_hang_lb',  -- species-wide: what a hanging lb costs us, all in
+                'animal_cost_per_head',     -- species-wide: what one animal costs us; ÷ planning carcass weight
                 'hang_weight_lbs',          -- species-wide: planning carcass weight; picks the size band
                 'boxed_price_per_lb',       -- per subprimal: a boxed quote, $ per boxed lb delivered
                 'boxed_yield',              -- per subprimal: retail lb per boxed lb after our trim
@@ -291,6 +293,14 @@ select v.sp, v.sub, v.field, v.val, 'seed 2026-11-29 (industry guess)' from (val
   ('Lamb', 'Shank', 'boxed_yield', 1.0),
   ('Lamb', 'Shoulder', 'boxed_yield', 0.85)
 ) as v(sp, sub, field, val)
+on conflict (species, subprimal, field) do nothing;
+
+-- ── Animal cost per head, hogs and lambs (Charlie, 2026-11-29) ──────────────
+-- "Right now hogs are 200 and lambs are 400" — per head. The page spreads it
+-- over the planning carcass weight. Editable on the page.
+insert into public.cut_source_settings (species, subprimal, field, value, updated_by)
+values ('Hog',  '', 'animal_cost_per_head', 200, 'seed 2026-11-29 (Charlie)'),
+       ('Lamb', '', 'animal_cost_per_head', 400, 'seed 2026-11-29 (Charlie)')
 on conflict (species, subprimal, field) do nothing;
 
 -- ── The refresh ─────────────────────────────────────────────────────────────
