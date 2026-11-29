@@ -6,6 +6,7 @@ import { generateCMBLabel } from '@/lib/labelCMB'
 import { generateWIPLabel, wipDataFromBox, isWIPBoxLabel } from '@/lib/labelWIP'
 import { generatePretag } from '@/lib/labelPretag'
 import { resolveCuttingInstruction, CIMatch } from '@/lib/cutCardLookup'
+import { deliveryForCustomer } from '@/lib/ownerDelivery'
 import { parseSmokehouseOrders, roundJerkyLabel, classifyBoxProduct, allocateIntent, primalValueAdd, isSameParty, CICard } from '@/lib/wipIntent'
 
 // Central Montana Beef cases get their US Foods label (4x6, GTIN barcode)
@@ -29,6 +30,20 @@ async function cardSaysCMB(box: BoxRecord): Promise<boolean> {
 // already doing: the box recipient says so ("WIP", "Value Add"), or the whole
 // packing session has been moved to the Value Add queue on the scanner.
 // Override per-print with ?format=wip or ?format=std.
+// Does this box leave on a truck? Read off the session's cut card: the share
+// named on the box ("FOR: …") first, then the box's customer. A split card
+// whose shares differ and that names neither prints no T — the printed cut
+// card still says which share ships. Override per-print with ?t=1 or ?t=0.
+async function boxShips(box: BoxRecord): Promise<boolean> {
+  const match = await resolveCuttingInstruction(box.customer_name, box.pack_date)
+  if (!match) return false
+  return match.cards.some(c => {
+    let e = box.box_label ? deliveryForCustomer(c.data, box.box_label) : undefined
+    if (!e || e === 'ambiguous') e = deliveryForCustomer(c.data, box.customer_name)
+    return !!e && e !== 'ambiguous' && e.choice !== 'pickup'
+  })
+}
+
 async function isWIPBox(box: BoxRecord): Promise<boolean> {
   if (isWIPBoxLabel(box.box_label)) return true
   const { data } = await supabaseAdmin
@@ -316,7 +331,9 @@ export async function GET(req: NextRequest) {
     // narrow label that would be rejected at receiving.
     html = generateCMBLabel(box, scans, { productGtin: searchParams.get('product'), lot: searchParams.get('lot') })
   } else {
-    html = generateLabel(box, scans, flags, animal, roll)
+    const tParam = searchParams.get('t')
+    const transport = tParam != null ? tParam === '1' : await boxShips(box)
+    html = generateLabel(box, scans, flags, animal, roll, transport)
   }
 
   return new NextResponse(html, {

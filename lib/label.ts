@@ -182,7 +182,10 @@ export function julianYYDDD(dateStr: string): string {
   return String(d.getFullYear()).slice(2) + String(day).padStart(3, '0')
 }
 
-export function generateLabel(box: BoxRecord, scans: BoxScan[], flags: LabelFlags = DEFAULT_FLAGS, animal?: LabelAnimal, roll: LabelRoll = '4in'): string {
+// transport: the cut card says this box leaves on a truck (Baker, home or a
+// quoted delivery), so it goes to the shipping side of the freezer. Prints a
+// big boxed T (Charlie, 2026-11-29: "nice and easy to make out").
+export function generateLabel(box: BoxRecord, scans: BoxScan[], flags: LabelFlags = DEFAULT_FLAGS, animal?: LabelAnimal, roll: LabelRoll = '4in', transport = false): string {
   const grouped: Record<string, { count: number; weight: number }> = {}
   scans.forEach(s => {
     const key = s.item_name || s.plu_number || 'Unknown'
@@ -255,6 +258,11 @@ export function generateLabel(box: BoxRecord, scans: BoxScan[], flags: LabelFlag
   .date     { font-family: 'Arial Narrow', Arial, sans-serif; font-size: 10pt; text-align: center; line-height: 1.2; }
   .mark     { position: absolute; right: 0; top: 50%; transform: translateY(-50%); width: 0.6in; z-index: 2; display: flex; align-items: center; }
   .mark.up  { top: 12%; }
+  /* Transport: left side of the box row, opposite the mark, sized to read
+     from across the freezer. Outlined for the same ribbon reason as .nfh. */
+  .tmark    { position: absolute; left: 0; top: 50%; transform: translateY(-50%); width: 0.55in; height: 0.55in;
+              border: 3px solid #000; border-radius: 3px; display: flex; align-items: center; justify-content: center;
+              font-family: 'Arial Black', Arial, sans-serif; font-size: 30pt; font-weight: 900; line-height: 1; }
   .usdaimg  { width: 100%; height: auto; display: block; }
   .mark .nfs { border: 2px solid #000; font-size: 8pt; font-weight: bold; text-align: center; letter-spacing: 0.02em; padding: 2px 1px; line-height: 1.1; width: 100%; }
   hr        { border: none; border-top: 1px solid #000; margin: 4px 0; }
@@ -282,6 +290,8 @@ ${roll !== '62mm' ? '' : `
      label would land on the numeral. It gets its own centered line instead. */
   .mark     { position: static; transform: none; width: 0.62in; margin: 3px auto 0; }
   .mark.up  { top: auto; }
+  /* Same for the T: its own centered line, so it never lands on the numeral. */
+  .tmark    { position: static; transform: none; margin: 0 auto 3px; }
   .nfh      { font-size: 10.5pt; }
   /* Squeezed to 2.2in the barcode would come out 0.3in tall. Bar WIDTHS are
      still above the reader's floor; the height isn't, so stretch it back —
@@ -300,6 +310,7 @@ ${roll !== '62mm' ? '' : `
   ${weightHTML}
   ${box.box_label ? `<div class="box-for">FOR: ${escLabel(box.box_label).toUpperCase()}</div>` : ''}
   <div class="boxrow">
+    ${transport ? `<div class="tmark">T</div>` : ''}
     <div class="box-num">${boxLabelHTML}</div>
     <div class="date">${dateStr} &nbsp;&middot;&nbsp; <b style="font-family:monospace;letter-spacing:0.1em">${julian}</b></div>
     ${markHTML}
