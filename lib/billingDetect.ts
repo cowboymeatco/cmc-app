@@ -416,7 +416,7 @@ export async function detectCharges(opts: { since: string; ordersSince: string }
     } else if (delivery) {
       const key = DELIVERY_PRICE_KEY[delivery.choice]
       if (key) add({ ...src, key, rule: 'delivery', qty: 1, unit: 'ea',
-        what: delivery.choice === 'baker' ? 'delivery to Baker' : `home delivery${delivery.address ? ` to ${delivery.address}` : ''}` })
+        what: delivery.choice === 'baker' ? 'delivery to Baker Storage' : `home delivery${delivery.address ? ` to ${delivery.address}` : ''}` })
       else if (delivery.choice === 'quote') unbillable.push(`${tag}: home delivery farther than 300 miles${delivery.address ? ` (${delivery.address})` : ''} — quote it and bill by hand`)
     }
     const bakerDelivery = delivery !== 'ambiguous' && delivery?.choice === 'baker'

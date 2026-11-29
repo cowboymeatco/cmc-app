@@ -90,13 +90,13 @@ export function deliveryOf(data: unknown): DeliveryEntry[] {
 export function deliveryLabel(choice: DeliveryChoice): string {
   switch (choice) {
     case 'pickup': return 'Pickup at CMC'
-    case 'baker':  return 'Deliver to Baker'
+    case 'baker':  return 'Deliver to Baker Storage'
     case 'home':   return 'Home delivery'
     case 'quote':  return 'Home delivery — over 300 mi, needs a quote'
   }
 }
 
-/** One line for the card: "Deliver to Baker" or "A: Pickup at CMC · B: Home delivery (12 Main St…)". */
+/** One line for the card: "Deliver to Baker Storage" or "A: Pickup at CMC · B: Home delivery (12 Main St…)". */
 export function deliveryText(data: unknown): string {
   const list = deliveryOf(data)
   if (!list.length) return ''
