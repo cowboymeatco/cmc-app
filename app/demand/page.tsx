@@ -385,6 +385,7 @@ function SourcingSection({ sourcing, speciesFilter, onChanged }: {
   const [showAll, setShowAll] = useState(false)
   const [msg, setMsg] = useState<string | null>(null)
   const [refreshing, setRefreshing] = useState(false)
+  const [fetching, setFetching] = useState(false)
 
   const panel: React.CSSProperties = { background: C.dark, border: '1px solid rgba(166,120,90,0.18)', borderRadius: 4, padding: '0.9rem 1rem', marginTop: '1.25rem' }
   const title = <div style={{ fontSize: '0.66rem', color: C.lightBrown, textTransform: 'uppercase', letterSpacing: '0.1em', marginBottom: '0.5rem' }}>By source — what&apos;s left to buy, back up the animal</div>
@@ -418,6 +419,21 @@ function SourcingSection({ sourcing, speciesFilter, onChanged }: {
     } finally { setRefreshing(false) }
   }
 
+  // Saves the USDA Choice cutout for any of our own beef harvest days that
+  // don't have it yet. The evening job does the same; this is for now.
+  const fetchChoice = async () => {
+    setFetching(true); setMsg(null)
+    try {
+      const r = await fetch('/api/demand/sourcing', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'fetch_choice' }) })
+      const j = await r.json().catch(() => ({}))
+      if (!r.ok) { setMsg(j.message ?? j.error ?? r.statusText); return }
+      const filled = (j.filled ?? []) as { harvest_date: string; choice_cwt: number }[]
+      const waiting = (j.waiting ?? []) as { harvest_date: string; reason: string }[]
+      if (!filled.length && waiting.length) setMsg(`Choice cutout not saved yet: ${waiting.map(w => w.reason).join('; ')}.`)
+      await onChanged()
+    } finally { setFetching(false) }
+  }
+
   return (
     <div style={panel}>
       <div style={{ display: 'flex', alignItems: 'baseline', gap: '1rem', flexWrap: 'wrap' }}>
@@ -434,7 +450,8 @@ function SourcingSection({ sourcing, speciesFilter, onChanged }: {
       )}
       {msg && <div style={{ background: 'rgba(229,62,62,0.12)', border: `1px solid ${C.red}`, borderRadius: 4, padding: '0.4rem 0.75rem', color: C.cream, fontSize: '0.82rem', marginBottom: '0.6rem' }}>{msg}</div>}
 
-      {blocks.map(sp => <SpeciesBlock key={sp.species} sp={sp} costs={costs} showAll={showAll} onSet={set} />)}
+      {blocks.map(sp => <SpeciesBlock key={sp.species} sp={sp} costs={costs} showAll={showAll} onSet={set}
+        onFetchChoice={sp.species === 'Beef' ? fetchChoice : undefined} fetching={fetching} />)}
 
       {result.unmapped.length > 0 && (
         <div style={{ fontSize: '0.78rem', color: C.lightBrown, marginTop: '0.75rem' }}>
@@ -448,6 +465,7 @@ function SourcingSection({ sourcing, speciesFilter, onChanged }: {
         <li>Head = hanging lb ÷ the planning carcass weight. A whole-animal plan needs the largest head count on the list; the rest of each carcass comes with it.</li>
         <li>Boxed yield = retail lb per boxed lb after our trim. The starting figures are industry rules of thumb, not our data; correct them once a boxed run is weighed.</li>
         <li>Cured hog items (ham, bacon) are packed days after the cut, so their measured yield reads low. Lamb rests on a few dozen sessions.</li>
+        {costs && <li>Beef cost follows the USDA Choice cutout (boxed beef, 600-900 lb) on each day we harvested our own beef, averaged over the last 30 days by hanging lb, less your discount. It&apos;s saved each evening after USDA&apos;s afternoon report. A cost typed in replaces it; clear the box to go back to Choice.</li>}
         {costs && <li>Break-even spreads the animal&apos;s cost evenly over every retail lb it makes (animal cost ÷ cut-out), so a lb of ribeye and a lb of grind carry the same cost. Boxed below the break-even quote is cheaper per retail lb; above it, the animal is.</li>}
       </ul>
       {costs && (
@@ -460,9 +478,11 @@ function SourcingSection({ sourcing, speciesFilter, onChanged }: {
   )
 }
 
-function SpeciesBlock({ sp, costs, showAll, onSet }: {
+function SpeciesBlock({ sp, costs, showAll, onSet, onFetchChoice, fetching = false }: {
   sp: SpeciesSourcing; costs: boolean; showAll: boolean
   onSet: (species: string, subprimal: string, field: SettingField, v: string) => Promise<void>
+  /** Beef only: save the Choice cutout for our own harvest days now. */
+  onFetchChoice?: () => void; fetching?: boolean
 }) {
   const [open, setOpen] = useState<Set<string>>(new Set())
   const rows = sp.subprimals.filter(r => showAll || r.retailLbs > 0)
@@ -487,8 +507,22 @@ function SpeciesBlock({ sp, costs, showAll, onSet }: {
             Animal cost
             {sp.species === 'Beef'
               ? <>
-                  <NumBox value={sp.animalCost} placeholder="not set" width={70} prefix="$" onSave={v => onSet(sp.species, '', 'animal_cost_per_hang_lb', v)} />
-                  / hanging lb, all in
+                  {sp.choice
+                    ? <span title={`Choice cutout on our own beef harvest days in the last 30, weighted by hanging lb: ${sp.choice.days} day${sp.choice.days === 1 ? '' : 's'}, ${sp.choice.head} head. Latest ${sp.choice.latestDate}: $${sp.choice.latestCwt}/cwt${sp.choice.latestReportDate !== sp.choice.latestDate ? ` (USDA ${sp.choice.latestReportDate})` : ''}.`}>
+                        Choice {money(sp.choice.perLb)} ({sp.choice.days} harvest day{sp.choice.days === 1 ? '' : 's'}) less
+                      </span>
+                    : <span style={{ color: C.yellow }}>No Choice cutout saved for a CMC beef harvest day in the last 30 days.</span>}
+                  {sp.choice && <>
+                    <NumBox value={sp.choiceDiscount} placeholder="0" width={50} prefix="$" onSave={v => onSet(sp.species, '', 'choice_discount_per_lb', v)} />
+                    {sp.animalCostBasis === 'choice' && <> = <b style={{ color: C.cream }}>{money(sp.animalCost)}</b></>} / hanging lb.
+                  </>}
+                  <span>{sp.choice ? 'Or type one:' : 'Type a cost:'}</span>
+                  <NumBox value={sp.animalCostBasis === 'per_lb' ? sp.animalCost : null} placeholder={sp.choice ? 'override' : 'not set'} width={70} prefix="$"
+                    onSave={v => onSet(sp.species, '', 'animal_cost_per_hang_lb', v)} />
+                  {onFetchChoice && <button onClick={onFetchChoice} disabled={fetching} style={{
+                    padding: '0.15rem 0.55rem', borderRadius: 3, border: '1px solid rgba(166,120,90,0.45)',
+                    background: 'transparent', color: C.tan, fontSize: '0.72rem', cursor: fetching ? 'wait' : 'pointer',
+                  }}>{fetching ? 'Fetching…' : 'Fetch Choice cutout'}</button>}
                 </>
               : <>
                   <NumBox value={sp.animalCostPerHead} placeholder="not set" width={70} prefix="$" onSave={v => onSet(sp.species, '', 'animal_cost_per_head', v)} />

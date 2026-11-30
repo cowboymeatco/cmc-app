@@ -8,7 +8,7 @@
 --   • Yields pulled from our own old data, adjustable by carcass size.
 --   • "Maybe break even from boxed vs animal too."
 --
--- Five tables and one function:
+-- Six tables and one function:
 --
 --   cut_sources          which primal and subprimal each retail PLU is cut
 --                        from. One row per PLU. Edit a row here to re-file a
@@ -29,6 +29,13 @@
 --   cut_source_pkg_weights  average weight of one package of each PLU, to
 --                        turn a by-the-piece order line into pounds. Written
 --                        by the refresh.
+--   beef_choice_days     the USDA Choice cutout on each day we harvested our
+--                        own beef ("Follow that day", Charlie 2026-11-30).
+--                        Written by /api/cron/beef-choice each evening and by
+--                        the page's "Fetch" button. Beef cost = the HCW-
+--                        weighted average of the last 30 days' rows, less the
+--                        Choice discount (starts at 0), unless a cost per
+--                        hanging lb is typed in.
 --
 --   refresh_cut_source_yields()  recomputes cut_source_yields from the scanner.
 --                        Run once below; the page's "Recompute" button runs it
@@ -51,7 +58,7 @@
 -- about two dozen sessions. Boxed yields are starting guesses, not our data —
 -- edit them on the page once a boxed run has been weighed.
 --
--- All five tables: RLS on, no policies, the same shape as the other service-
+-- All six tables: RLS on, no policies, the same shape as the other service-
 -- role tables. The browser never reads them; /api/demand does.
 --
 -- Additive only. Touches no existing table. (The one optional fix at the
@@ -102,6 +109,7 @@ create table if not exists public.cut_source_settings (
   field       text not null check (field in (
                 'animal_cost_per_hang_lb',  -- species-wide: what a hanging lb costs us, all in
                 'animal_cost_per_head',     -- species-wide: what one animal costs us; ÷ planning carcass weight
+                'choice_discount_per_lb',   -- Beef only: $ per hanging lb we pay under the USDA Choice cutout
                 'hang_weight_lbs',          -- species-wide: planning carcass weight; picks the size band
                 'boxed_price_per_lb',       -- per subprimal: a boxed quote, $ per boxed lb delivered
                 'boxed_yield',              -- per subprimal: retail lb per boxed lb after our trim
@@ -121,11 +129,24 @@ create table if not exists public.cut_source_pkg_weights (
   computed_at timestamptz not null default now()
 );
 
+-- The Choice cutout ($/cwt, boxed beef 600-900 lb, USDA AMS report 2453) on
+-- each day we harvested our own beef. One row per harvest day; head and
+-- hanging weight are read from harvest_log when the cost is worked out, so a
+-- carcass weighed late still counts. A weekend harvest takes the last report
+-- before it.
+create table if not exists public.beef_choice_days (
+  harvest_date date primary key,
+  report_date  date not null,
+  choice_cwt   numeric(8,2) not null check (choice_cwt > 0),
+  fetched_at   timestamptz not null default now()
+);
+
 alter table public.cut_sources            enable row level security;
 alter table public.cut_source_yields      enable row level security;
 alter table public.cut_source_yield_basis enable row level security;
 alter table public.cut_source_settings    enable row level security;
 alter table public.cut_source_pkg_weights enable row level security;
+alter table public.beef_choice_days       enable row level security;
 
 -- ── The PLU map, as proposed Nov 29 ─────────────────────────────────────────
 insert into public.cut_sources (plu_number, species, primal, subprimal, updated_by) 

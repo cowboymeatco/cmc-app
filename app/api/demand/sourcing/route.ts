@@ -4,14 +4,17 @@ import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabaseAdmin'
 import { requireExec } from '@/lib/execGate'
 import { SETTING_FIELDS, SPECIES_FIELDS, sourceSpecies, type SettingField } from '@/lib/sourcing'
+import { fillBeefChoiceDays } from '@/lib/beefChoice'
 
 // The numbers a person sets on /demand's "By source" section — see lib/sourcing.ts.
 //
 // POST { action: 'set', species, subprimal, field, value }   value null or '' clears it
 // POST { action: 'refresh' }                                 recompute yields from the scanner
+// POST { action: 'fetch_choice' }                            save the USDA Choice cutout for our own
+//                                                            beef harvest days (lib/beefChoice.ts)
 //
 // Writes cut_source_settings only (and, for refresh, the three tables
-// refresh_cut_source_yields() owns). Nothing here touches an order, a price
+// refresh_cut_source_yields() owns; for fetch_choice, beef_choice_days). Nothing here touches an order, a price
 // list or QuickBooks. Until scripts/2026-11-29_cut_sourcing.sql has run, both
 // actions answer that sourcing isn't set up.
 //
@@ -24,6 +27,7 @@ const bad = (msg: string, status = 400) => NextResponse.json({ error: msg }, { s
 const LIMITS: Record<SettingField, { min: number; max: number; label: string }> = {
   animal_cost_per_hang_lb: { min: 0.01, max: 50,   label: 'Animal cost per hanging lb' },
   animal_cost_per_head:    { min: 1,    max: 20000, label: 'Animal cost per head' },
+  choice_discount_per_lb:  { min: 0,    max: 5,    label: 'Discount off Choice per hanging lb' },
   hang_weight_lbs:         { min: 20,   max: 2000, label: 'Carcass weight' },
   boxed_price_per_lb:      { min: 0.01, max: 200,  label: 'Boxed price per lb' },
   boxed_yield:             { min: 0.1,  max: 1.5,  label: 'Boxed yield (retail lb per boxed lb)' },
@@ -45,12 +49,24 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true, rows: data })
     }
 
+    if (body.action === 'fetch_choice') {
+      try {
+        return NextResponse.json({ ok: true, ...(await fillBeefChoiceDays()) })
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e)
+        return /beef_choice_days|does not exist|could not find/i.test(msg)
+          ? bad('Sourcing is not set up yet: run scripts/2026-11-29_cut_sourcing.sql first', 409)
+          : bad(msg, 502)
+      }
+    }
+
     if (body.action !== 'set') return bad('Unknown action')
 
     const species = sourceSpecies(body.species)
     if (!species) return bad('Species must be Beef, Hog or Lamb')
     const field = String(body.field ?? '') as SettingField
     if (!SETTING_FIELDS.includes(field)) return bad(`Unknown field "${body.field}"`)
+    if (field === 'choice_discount_per_lb' && species !== 'Beef') return bad('The Choice discount is for beef only')
     const subprimal = SPECIES_FIELDS.includes(field) ? '' : String(body.subprimal ?? '').trim()
     if (!SPECIES_FIELDS.includes(field)) {
       if (!subprimal) return bad('Say which subprimal')

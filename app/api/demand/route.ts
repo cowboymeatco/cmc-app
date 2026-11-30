@@ -10,7 +10,8 @@ import {
   buildDemandLines, summarize, yieldRates, type OpenLine, type RoomCount, type SpeciesSupply,
 } from '@/lib/demand'
 import {
-  buildSourcing, withoutCosts, type CutSetting, type CutSource, type CutYield, type Sourcing, type YieldBasis,
+  beefChoiceCost, buildSourcing, CHOICE_WINDOW_DAYS, withoutCosts,
+  type BeefChoice, type ChoiceDay, type CutSetting, type CutSource, type CutYield, type Sourcing, type YieldBasis,
 } from '@/lib/sourcing'
 
 // GET /api/demand — what the open orders need that the plant can't cover.
@@ -302,8 +303,11 @@ async function ownSupply(today: string) {
 const missingTable = (e: { code?: string; message?: string }) =>
   e.code === '42P01' || e.code === 'PGRST205' || /does not exist|could not find the table/i.test(e.message ?? '')
 
-type SourcingTables = { sources: CutSource[]; yields: CutYield[]; basis: YieldBasis[]; settings: CutSetting[]; pkgLbs: Map<string, number> }
-async function sourcingTables(): Promise<SourcingTables | null> {
+type SourcingTables = {
+  sources: CutSource[]; yields: CutYield[]; basis: YieldBasis[]; settings: CutSetting[]; pkgLbs: Map<string, number>
+  beefChoice: BeefChoice | null
+}
+async function sourcingTables(today: string): Promise<SourcingTables | null> {
   const read = async <T>(table: string, cols: string): Promise<T[] | null> => {
     const out: T[] = []
     for (let from = 0; ; from += 1000) {
@@ -325,12 +329,38 @@ async function sourcingTables(): Promise<SourcingTables | null> {
   // numeric columns come back from PostgREST as strings
   const n = (v: unknown) => (v == null ? null : Number(v))
   return {
+    beefChoice: await beefChoiceRecent(today),
     sources,
     yields: yields.map(y => ({ ...y, pct_when_cut: Number(y.pct_when_cut), pct_pooled: n(y.pct_pooled), sessions: Number(y.sessions) })),
     basis: basis.map(b => ({ ...b, sessions: Number(b.sessions), hang_lbs: Number(b.hang_lbs), cutout_pct: Number(b.cutout_pct), avg_carcass_lbs: n(b.avg_carcass_lbs) })),
     settings: settings.map(x => ({ ...x, value: Number(x.value) })),
     pkgLbs: new Map(pkg.map(p => [p.plu_number, Number(p.avg_lbs)])),
   }
+}
+
+/**
+ * The Choice cutout on our own beef harvest days in the last 30, weighted by
+ * the hanging lb killed each day (lib/sourcing.ts beefChoiceCost). Null with
+ * no such day, or before the migration script adds beef_choice_days.
+ */
+async function beefChoiceRecent(today: string): Promise<BeefChoice | null> {
+  const since = addDaysISO(today, -CHOICE_WINDOW_DAYS)
+  const { data, error } = await supabaseAdmin.from('beef_choice_days')
+    .select('harvest_date, report_date, choice_cwt').gte('harvest_date', since).lte('harvest_date', today)
+  if (error) { if (missingTable(error)) return null; throw new Error(error.message) }
+  const days: ChoiceDay[] = (data ?? []).map(d => ({
+    harvest_date: String(d.harvest_date).slice(0, 10), report_date: String(d.report_date).slice(0, 10), choice_cwt: Number(d.choice_cwt),
+  }))
+  if (!days.length) return null
+  const kills = await all<HarvestRow>((a, b) => supabaseAdmin.from('harvest_log').select(HARVEST_COLS)
+    .in('harvest_date', days.map(d => d.harvest_date)).range(a, b))
+  const carcasses = kills
+    .filter(h => /^\s*beef\s*$/i.test(h.species ?? '') && OWN_PRODUCER.test(h.producer ?? ''))
+    .map(h => ({
+      harvest_date: String(h.harvest_date).slice(0, 10),
+      hang_lbs: carcassLbs(h),
+    }))
+  return beefChoiceCost(days, carcasses)
 }
 
 export async function GET(req: NextRequest) {
@@ -348,7 +378,7 @@ export async function GET(req: NextRequest) {
       // smokehouse product (Charlie, 2026-11-03: "Smokehouse filter on this").
       all<{ plu_item_id: string | null; category: string | null }>((a, b) =>
         supabaseAdmin.from('products').select('plu_item_id, category').eq('category', 'smokehouse').range(a, b)),
-      countOnly ? Promise.resolve(null) : sourcingTables(),
+      countOnly ? Promise.resolve(null) : sourcingTables(today),
       countOnly ? Promise.resolve(null) : requireExec(req),
     ])
     const plu = new Map(pluRows.map(p => [p.plu_number, p]))

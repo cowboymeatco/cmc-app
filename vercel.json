@@ -44,6 +44,10 @@
     {
       "path": "/api/cron/invoice-ready",
       "schedule": "0 0 * * *"
+    },
+    {
+      "path": "/api/cron/beef-choice",
+      "schedule": "0 23 * * *"
     }
   ]
 }
