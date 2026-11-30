@@ -5,9 +5,14 @@ import { supabaseAdmin } from '@/lib/supabaseAdmin'
 import { addDaysISO } from '@/lib/dates'
 import { pluMatchKey } from '@/lib/pluAliases'
 import { isOwnSession, OWN_PRODUCER } from '@/lib/ownership'
+import { requireExec } from '@/lib/execGate'
 import {
   buildDemandLines, summarize, yieldRates, type OpenLine, type RoomCount, type SpeciesSupply,
 } from '@/lib/demand'
+import {
+  beefChoiceCost, buildSourcing, CHOICE_WINDOW_DAYS, withoutCosts,
+  type BeefChoice, type ChoiceDay, type CutSetting, type CutSource, type CutYield, type Sourcing, type YieldBasis,
+} from '@/lib/sourcing'
 
 // GET /api/demand — what the open orders need that the plant can't cover.
 //
@@ -21,6 +26,14 @@ import {
 //   coming   own carcasses hanging (no cut session has scanned them) and own
 //            animals booked but not yet killed, turned into pounds per PLU by
 //            the yield our own single-species sessions have actually made
+//   sourcing what's left to buy, rolled up by subprimal and primal, with the
+//            hanging weight, head and boxed pounds it takes, and boxed vs
+//            animal break-even (lib/sourcing.ts). Reads the cut_source_*
+//            tables from scripts/2026-11-29_cut_sourcing.sql; until that
+//            script has run, the rest of the page works and sourcing says so.
+//            The dollar side (animal cost, boxed quotes, break-even) only goes
+//            to a browser holding an /exec session; the crew sees pounds and
+//            head, not what we pay.
 //
 // ?count=1 answers only the dashboard tile: how many items need buying.
 
@@ -284,11 +297,78 @@ async function ownSupply(today: string) {
   }
 }
 
+// ── Sourcing: the cut_source_* tables ───────────────────────────────────────
+// A missing table means the migration hasn't been run yet. That must not take
+// the demand list down with it, so it comes back as "not set up".
+const missingTable = (e: { code?: string; message?: string }) =>
+  e.code === '42P01' || e.code === 'PGRST205' || /does not exist|could not find the table/i.test(e.message ?? '')
+
+type SourcingTables = {
+  sources: CutSource[]; yields: CutYield[]; basis: YieldBasis[]; settings: CutSetting[]; pkgLbs: Map<string, number>
+  beefChoice: BeefChoice | null
+}
+async function sourcingTables(today: string): Promise<SourcingTables | null> {
+  const read = async <T>(table: string, cols: string): Promise<T[] | null> => {
+    const out: T[] = []
+    for (let from = 0; ; from += 1000) {
+      const { data, error } = await supabaseAdmin.from(table).select(cols).range(from, from + 999)
+      if (error) { if (missingTable(error)) return null; throw new Error(error.message) }
+      out.push(...((data ?? []) as unknown as T[]))
+      if (!data || data.length < 1000) break
+    }
+    return out
+  }
+  const [sources, yields, basis, settings, pkg] = await Promise.all([
+    read<CutSource>('cut_sources', 'plu_number, species, primal, subprimal'),
+    read<CutYield>('cut_source_yields', 'species, subprimal, band, pct_when_cut, pct_pooled, sessions'),
+    read<YieldBasis>('cut_source_yield_basis', 'species, sessions, hang_lbs, cutout_pct, avg_carcass_lbs, computed_at'),
+    read<CutSetting>('cut_source_settings', 'species, subprimal, field, value, updated_by, updated_at'),
+    read<{ plu_number: string; avg_lbs: number }>('cut_source_pkg_weights', 'plu_number, avg_lbs'),
+  ])
+  if (!sources || !yields || !basis || !settings || !pkg) return null
+  // numeric columns come back from PostgREST as strings
+  const n = (v: unknown) => (v == null ? null : Number(v))
+  return {
+    beefChoice: await beefChoiceRecent(today),
+    sources,
+    yields: yields.map(y => ({ ...y, pct_when_cut: Number(y.pct_when_cut), pct_pooled: n(y.pct_pooled), sessions: Number(y.sessions) })),
+    basis: basis.map(b => ({ ...b, sessions: Number(b.sessions), hang_lbs: Number(b.hang_lbs), cutout_pct: Number(b.cutout_pct), avg_carcass_lbs: n(b.avg_carcass_lbs) })),
+    settings: settings.map(x => ({ ...x, value: Number(x.value) })),
+    pkgLbs: new Map(pkg.map(p => [p.plu_number, Number(p.avg_lbs)])),
+  }
+}
+
+/**
+ * The Choice cutout on our own beef harvest days in the last 30, weighted by
+ * the hanging lb killed each day (lib/sourcing.ts beefChoiceCost). Null with
+ * no such day, or before the migration script adds beef_choice_days.
+ */
+async function beefChoiceRecent(today: string): Promise<BeefChoice | null> {
+  const since = addDaysISO(today, -CHOICE_WINDOW_DAYS)
+  const { data, error } = await supabaseAdmin.from('beef_choice_days')
+    .select('harvest_date, report_date, choice_cwt').gte('harvest_date', since).lte('harvest_date', today)
+  if (error) { if (missingTable(error)) return null; throw new Error(error.message) }
+  const days: ChoiceDay[] = (data ?? []).map(d => ({
+    harvest_date: String(d.harvest_date).slice(0, 10), report_date: String(d.report_date).slice(0, 10), choice_cwt: Number(d.choice_cwt),
+  }))
+  if (!days.length) return null
+  const kills = await all<HarvestRow>((a, b) => supabaseAdmin.from('harvest_log').select(HARVEST_COLS)
+    .in('harvest_date', days.map(d => d.harvest_date)).range(a, b))
+  const carcasses = kills
+    .filter(h => /^\s*beef\s*$/i.test(h.species ?? '') && OWN_PRODUCER.test(h.producer ?? ''))
+    .map(h => ({
+      harvest_date: String(h.harvest_date).slice(0, 10),
+      hang_lbs: carcassLbs(h),
+    }))
+  return beefChoiceCost(days, carcasses)
+}
+
 export async function GET(req: NextRequest) {
   try {
     const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Denver' })
 
-    const [lines, counts, own, pluRows, catalog] = await Promise.all([
+    const countOnly = new URL(req.url).searchParams.get('count') === '1'
+    const [lines, counts, own, pluRows, catalog, tables, gate] = await Promise.all([
       openLines(),
       onHandFromCounts(),
       ownSupply(today),
@@ -298,6 +378,8 @@ export async function GET(req: NextRequest) {
       // smokehouse product (Charlie, 2026-11-03: "Smokehouse filter on this").
       all<{ plu_item_id: string | null; category: string | null }>((a, b) =>
         supabaseAdmin.from('products').select('plu_item_id, category').eq('category', 'smokehouse').range(a, b)),
+      countOnly ? Promise.resolve(null) : sourcingTables(today),
+      countOnly ? Promise.resolve(null) : requireExec(req),
     ])
     const plu = new Map(pluRows.map(p => [p.plu_number, p]))
     const smokeIds = new Set(catalog.map(c => c.plu_item_id).filter(Boolean))
@@ -306,8 +388,15 @@ export async function GET(req: NextRequest) {
     const demand = buildDemandLines({ lines, plu, onHand: counts.byPlu, supply: own.supply, yields: own.yields, smokehousePlus })
     const summary = summarize(demand)
 
-    if (new URL(req.url).searchParams.get('count') === '1') {
+    if (countOnly) {
       return NextResponse.json({ count: summary.linesToBuy })
+    }
+
+    let sourcing: { ready: true; costs: boolean; result: Sourcing } | { ready: false } = { ready: false }
+    if (tables) {
+      const result = buildSourcing({ lines: demand, ...tables })
+      const costs = !!gate?.ok
+      sourcing = { ready: true, costs, result: costs ? result : withoutCosts(result) }
     }
 
     return NextResponse.json({
@@ -319,6 +408,7 @@ export async function GET(req: NextRequest) {
       supply: own.supply,
       booked: own.booked,
       basis: { yieldDays: YIELD_DAYS, settleDays: SETTLE_DAYS, hangingDays: HANGING_DAYS },
+      sourcing,
     })
   } catch (e) {
     return NextResponse.json({ error: e instanceof Error ? e.message : String(e) }, { status: 500 })

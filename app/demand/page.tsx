@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
 import { dateLabel, daysBetweenISO } from '@/lib/dates'
 import type { DemandLine, DemandSummary, RoomCount, SpeciesSupply } from '@/lib/demand'
+import { MIN_BAND_SESSIONS, sourceSpecies, type SettingField, type Sourcing, type SpeciesSourcing, type SubprimalSourcing } from '@/lib/sourcing'
 
 // /demand — what to buy, from what the open orders need.
 //
@@ -28,6 +29,12 @@ import type { DemandLine, DemandSummary, RoomCount, SpeciesSupply } from '@/lib/
 // beef hanging and booked through December. Coming is an estimate about weeks
 // away; the short is about this week. So the row stays, with Coming beside it
 // and To buy reading "covered", and hiding the covered rows is the opt-in.
+//
+// Under the list, "By source" (Charlie, 2026-11-29): what's left to buy rolled
+// back up the animal, subprimal by primal, with the hanging pounds and head it
+// takes at our own measured yields, the boxed pounds instead, and, for an
+// /exec session, whether boxed or a whole animal is the cheaper way there.
+// The arithmetic and its method are in lib/sourcing.ts.
 
 const C = {
   dark:       '#1A0A04',
@@ -52,6 +59,7 @@ interface Payload {
   supply:  SpeciesSupply[]
   booked:  BookedRow[]
   basis:   { yieldDays: number; settleDays: number; hangingDays: number }
+  sourcing?: { ready: true; costs: boolean; result: Sourcing } | { ready: false }
 }
 
 const fmt = (n: number, unit: string) => unit === 'LB' ? `${n.toFixed(1)} lb` : `${Math.ceil(n - 1e-9)} ea`
@@ -87,12 +95,11 @@ export default function DemandPage() {
   const [smokeOnly, setSmokeOnly] = useState(false)
   const [open, setOpen]       = useState<Set<string>>(new Set())
 
-  useEffect(() => {
-    fetch('/api/demand')
-      .then(async r => { const j = await r.json(); if (!r.ok) throw new Error(j.error ?? r.statusText); return j as Payload })
-      .then(setData)
-      .catch(e => setError(e instanceof Error ? e.message : String(e)))
-  }, [])
+  const load = () => fetch('/api/demand')
+    .then(async r => { const j = await r.json(); if (!r.ok) throw new Error(j.error ?? r.statusText); return j as Payload })
+    .then(setData)
+    .catch(e => setError(e instanceof Error ? e.message : String(e)))
+  useEffect(() => { load() }, [])
 
   const speciesList = useMemo(() => {
     const s = new Set<string>()
@@ -211,6 +218,8 @@ export default function DemandPage() {
               </table>
             </div>
 
+            <SourcingSection sourcing={data.sourcing} speciesFilter={species} onChanged={load} />
+
             {/* What the numbers rest on */}
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '1rem', marginTop: '1.25rem' }}>
               <Basis title="On hand — last closed count per room">
@@ -319,6 +328,297 @@ function RowGroup({ line: l, isOpen, onToggle, today, overdue }: {
                 Coming: {fmt(l.comingHanging, l.unit)} off what&apos;s hanging, {fmt(l.comingBooked, l.unit)} off booked kills (estimate).
               </div>
             )}
+          </td>
+        </tr>
+      )}
+    </>
+  )
+}
+
+// ── By source ───────────────────────────────────────────────────────────────
+
+const money = (n: number | null) => n == null ? '—' : `$${n.toFixed(2)}`
+const pct = (n: number | null) => n == null ? '—' : `${n.toFixed(2)}%`
+const BAND_NAME = { S: 'small', M: 'medium', L: 'large' } as const
+
+async function saveSetting(species: string, subprimal: string, field: SettingField, value: string): Promise<string | null> {
+  const r = await fetch('/api/demand/sourcing', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'set', species, subprimal, field, value }),
+  })
+  if (r.ok) return null
+  const j = await r.json().catch(() => ({}))
+  return j.message ?? j.error ?? r.statusText
+}
+
+/** A number box that saves when you leave it or press Enter. Empty clears the setting. */
+function NumBox({ value, placeholder, width = 70, prefix, onSave }: {
+  value: number | null; placeholder?: string; width?: number; prefix?: string
+  onSave: (v: string) => Promise<void>
+}) {
+  const [text, setText] = useState(value == null ? '' : String(value))
+  const [busy, setBusy] = useState(false)
+  useEffect(() => { setText(value == null ? '' : String(value)) }, [value])
+  const commit = async () => {
+    if (text.trim() === (value == null ? '' : String(value))) return
+    setBusy(true)
+    try { await onSave(text.trim()) } finally { setBusy(false) }
+  }
+  return (
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+      {prefix && <span style={{ color: C.lightBrown }}>{prefix}</span>}
+      <input value={text} placeholder={placeholder} disabled={busy} inputMode="decimal"
+        onChange={e => setText(e.target.value)} onBlur={commit}
+        onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }}
+        style={{
+          width, padding: '0.2rem 0.35rem', background: 'rgba(0,0,0,0.3)', color: C.cream, textAlign: 'right',
+          border: `1px solid ${value == null ? 'rgba(166,120,90,0.35)' : C.tan}`, borderRadius: 3, fontSize: '0.82rem',
+          fontVariantNumeric: 'tabular-nums', opacity: busy ? 0.5 : 1,
+        }} />
+    </span>
+  )
+}
+
+function SourcingSection({ sourcing, speciesFilter, onChanged }: {
+  sourcing: Payload['sourcing']; speciesFilter: string; onChanged: () => Promise<void> | void
+}) {
+  const [showAll, setShowAll] = useState(false)
+  const [msg, setMsg] = useState<string | null>(null)
+  const [refreshing, setRefreshing] = useState(false)
+  const [fetching, setFetching] = useState(false)
+
+  const panel: React.CSSProperties = { background: C.dark, border: '1px solid rgba(166,120,90,0.18)', borderRadius: 4, padding: '0.9rem 1rem', marginTop: '1.25rem' }
+  const title = <div style={{ fontSize: '0.66rem', color: C.lightBrown, textTransform: 'uppercase', letterSpacing: '0.1em', marginBottom: '0.5rem' }}>By source — what&apos;s left to buy, back up the animal</div>
+
+  if (!sourcing || !sourcing.ready) {
+    return (
+      <div style={panel}>
+        {title}
+        <div style={{ fontSize: '0.84rem', color: C.tan }}>Not set up yet. Run <code>scripts/2026-11-29_cut_sourcing.sql</code> in Supabase and this section fills in.</div>
+      </div>
+    )
+  }
+
+  const { costs, result } = sourcing
+  // The list's species chips say Pork; this table says Hog. A chip with no
+  // animal behind it (Processed, Unknown) shows no block.
+  const filterSp = speciesFilter === 'all' ? null : sourceSpecies(speciesFilter)
+  const blocks = speciesFilter === 'all' ? result.species : result.species.filter(sp => sp.species === filterSp)
+  const set = async (species: string, subprimal: string, field: SettingField, v: string) => {
+    setMsg(null)
+    const err = await saveSetting(species, subprimal, field, v)
+    if (err) setMsg(err)
+    else await onChanged()
+  }
+  const refresh = async () => {
+    setRefreshing(true); setMsg(null)
+    try {
+      const r = await fetch('/api/demand/sourcing', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'refresh' }) })
+      if (!r.ok) { const j = await r.json().catch(() => ({})); setMsg(j.message ?? j.error ?? r.statusText) }
+      else await onChanged()
+    } finally { setRefreshing(false) }
+  }
+
+  // Saves the USDA Choice cutout for any of our own beef harvest days that
+  // don't have it yet. The evening job does the same; this is for now.
+  const fetchChoice = async () => {
+    setFetching(true); setMsg(null)
+    try {
+      const r = await fetch('/api/demand/sourcing', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'fetch_choice' }) })
+      const j = await r.json().catch(() => ({}))
+      if (!r.ok) { setMsg(j.message ?? j.error ?? r.statusText); return }
+      const filled = (j.filled ?? []) as { harvest_date: string; choice_cwt: number }[]
+      const waiting = (j.waiting ?? []) as { harvest_date: string; reason: string }[]
+      if (!filled.length && waiting.length) setMsg(`Choice cutout not saved yet: ${waiting.map(w => w.reason).join('; ')}.`)
+      await onChanged()
+    } finally { setFetching(false) }
+  }
+
+  return (
+    <div style={panel}>
+      <div style={{ display: 'flex', alignItems: 'baseline', gap: '1rem', flexWrap: 'wrap' }}>
+        {title}
+        <label style={{ marginLeft: 'auto', fontSize: '0.78rem', color: C.lightBrown, display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+          <input type="checkbox" checked={showAll} onChange={e => setShowAll(e.target.checked)} />
+          Show subprimals with nothing to buy
+        </label>
+      </div>
+      {!costs && (
+        <div style={{ fontSize: '0.78rem', color: C.lightBrown, marginBottom: '0.6rem' }}>
+          Costs and boxed-vs-animal break-even show only with an executive session. <Link href="/exec" style={{ color: C.tan }}>Sign in on /exec</Link>, then come back.
+        </div>
+      )}
+      {msg && <div style={{ background: 'rgba(229,62,62,0.12)', border: `1px solid ${C.red}`, borderRadius: 4, padding: '0.4rem 0.75rem', color: C.cream, fontSize: '0.82rem', marginBottom: '0.6rem' }}>{msg}</div>}
+
+      {blocks.map(sp => <SpeciesBlock key={sp.species} sp={sp} costs={costs} showAll={showAll} onSet={set}
+        onFetchChoice={sp.species === 'Beef' ? fetchChoice : undefined} fetching={fetching} />)}
+
+      {result.unmapped.length > 0 && (
+        <div style={{ fontSize: '0.78rem', color: C.lightBrown, marginTop: '0.75rem' }}>
+          <b style={{ color: C.tan }}>Not on the cut map</b> (to buy, but no primal to trace to):{' '}
+          {result.unmapped.map(u => `${u.item_name}${u.plu_number ? ` (${u.plu_number})` : ''} ${fmt(u.toBuy, u.unit)}${u.smokehouse ? ' · smokehouse' : ''}`).join(' · ')}
+        </div>
+      )}
+
+      <ul style={{ margin: '0.75rem 0 0', paddingLeft: '1.1rem', fontSize: '0.74rem', color: C.lightBrown, lineHeight: 1.5 }}>
+        <li>Yield = retail lb a subprimal makes per hanging lb: the median of our clean cutting sessions (one species, carcasses only, at least a week old) that cut it. A size band&apos;s own median is used when {MIN_BAND_SESSIONS}+ sessions back it; otherwise all sizes. Type a yield to override it.</li>
+        <li>Head = hanging lb ÷ the planning carcass weight. A whole-animal plan needs the largest head count on the list; the rest of each carcass comes with it.</li>
+        <li>Boxed yield = retail lb per boxed lb after our trim. The starting figures are industry rules of thumb, not our data; correct them once a boxed run is weighed.</li>
+        <li>Cured hog items (ham, bacon) are packed days after the cut, so their measured yield reads low. Lamb rests on a few dozen sessions.</li>
+        {costs && <li>Beef cost follows the USDA Choice cutout (boxed beef, 600-900 lb) on each day we harvested our own beef, averaged over the last 30 days by hanging lb, less your discount. It&apos;s saved each evening after USDA&apos;s afternoon report. A cost typed in replaces it; clear the box to go back to Choice.</li>}
+        {costs && <li>Break-even spreads the animal&apos;s cost evenly over every retail lb it makes (animal cost ÷ cut-out), so a lb of ribeye and a lb of grind carry the same cost. Boxed below the break-even quote is cheaper per retail lb; above it, the animal is.</li>}
+      </ul>
+      {costs && (
+        <button onClick={refresh} disabled={refreshing} style={{
+          marginTop: '0.6rem', padding: '0.3rem 0.8rem', borderRadius: 3, border: '1px solid rgba(166,120,90,0.45)',
+          background: 'transparent', color: C.tan, fontSize: '0.76rem', cursor: refreshing ? 'wait' : 'pointer',
+        }}>{refreshing ? 'Recomputing…' : 'Recompute yields from the scanner'}</button>
+      )}
+    </div>
+  )
+}
+
+function SpeciesBlock({ sp, costs, showAll, onSet, onFetchChoice, fetching = false }: {
+  sp: SpeciesSourcing; costs: boolean; showAll: boolean
+  onSet: (species: string, subprimal: string, field: SettingField, v: string) => Promise<void>
+  /** Beef only: save the Choice cutout for our own harvest days now. */
+  onFetchChoice?: () => void; fetching?: boolean
+}) {
+  const [open, setOpen] = useState<Set<string>>(new Set())
+  const rows = sp.subprimals.filter(r => showAll || r.retailLbs > 0)
+  const cols = costs ? 12 : 9
+  const label = sp.species === 'Hog' ? 'Pork' : sp.species
+  return (
+    <div style={{ marginTop: '0.75rem' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: '1.1rem', flexWrap: 'wrap', fontSize: '0.84rem', color: C.cream, marginBottom: '0.4rem' }}>
+        <span style={{ fontFamily: 'Georgia, serif', fontWeight: 700, fontSize: '1rem' }}>{label}</span>
+        <span>{fmtLbs(sp.retailLbsToBuy)} retail to buy</span>
+        {sp.headForAll != null && <span>≈ <b>{sp.headForAll} head</b> whole-animal <span style={{ color: C.lightBrown }}>(set by {sp.driver})</span></span>}
+        <span style={{ color: C.lightBrown, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          Carcass
+          {costs
+            ? <NumBox value={sp.hangWeightBasis === 'set' ? sp.hangWeight : null} placeholder={sp.hangWeight != null ? String(sp.hangWeight) : 'lb'} width={60}
+                onSave={v => onSet(sp.species, '', 'hang_weight_lbs', v)} />
+            : <span style={{ color: C.cream }}>{sp.hangWeight ?? '—'}</span>}
+          lb{sp.band && <> · {BAND_NAME[sp.band]}</>}{sp.hangWeightBasis === 'measured' && ' (our average)'}
+        </span>
+        {costs && (
+          <span style={{ color: C.lightBrown, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            Animal cost
+            {sp.species === 'Beef'
+              ? <>
+                  {sp.choice
+                    ? <span title={`Choice cutout on our own beef harvest days in the last 30, weighted by hanging lb: ${sp.choice.days} day${sp.choice.days === 1 ? '' : 's'}, ${sp.choice.head} head. Latest ${sp.choice.latestDate}: $${sp.choice.latestCwt}/cwt${sp.choice.latestReportDate !== sp.choice.latestDate ? ` (USDA ${sp.choice.latestReportDate})` : ''}.`}>
+                        Choice {money(sp.choice.perLb)} ({sp.choice.days} harvest day{sp.choice.days === 1 ? '' : 's'}) less
+                      </span>
+                    : <span style={{ color: C.yellow }}>No Choice cutout saved for a CMC beef harvest day in the last 30 days.</span>}
+                  {sp.choice && <>
+                    <NumBox value={sp.choiceDiscount} placeholder="0" width={50} prefix="$" onSave={v => onSet(sp.species, '', 'choice_discount_per_lb', v)} />
+                    {sp.animalCostBasis === 'choice' && <> = <b style={{ color: C.cream }}>{money(sp.animalCost)}</b></>} / hanging lb.
+                  </>}
+                  <span>{sp.choice ? 'Or type one:' : 'Type a cost:'}</span>
+                  <NumBox value={sp.animalCostBasis === 'per_lb' ? sp.animalCost : null} placeholder={sp.choice ? 'override' : 'not set'} width={70} prefix="$"
+                    onSave={v => onSet(sp.species, '', 'animal_cost_per_hang_lb', v)} />
+                  {onFetchChoice && <button onClick={onFetchChoice} disabled={fetching} style={{
+                    padding: '0.15rem 0.55rem', borderRadius: 3, border: '1px solid rgba(166,120,90,0.45)',
+                    background: 'transparent', color: C.tan, fontSize: '0.72rem', cursor: fetching ? 'wait' : 'pointer',
+                  }}>{fetching ? 'Fetching…' : 'Fetch Choice cutout'}</button>}
+                </>
+              : <>
+                  <NumBox value={sp.animalCostPerHead} placeholder="not set" width={70} prefix="$" onSave={v => onSet(sp.species, '', 'animal_cost_per_head', v)} />
+                  / head{sp.animalCostBasis === 'per_head' && sp.animalCost != null && <> = {money(sp.animalCost)} / hanging lb at {sp.hangWeight} lb</>}
+                </>}
+          </span>
+        )}
+      </div>
+      <div style={{ overflowX: 'auto' }}>
+        <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+          <thead>
+            <tr>
+              <th style={TH}>Primal</th>
+              <th style={TH}>Subprimal</th>
+              <th style={THR}>Retail lb</th>
+              <th style={THR} title="Retail lb per hanging lb, % — measured, or your override">Yield</th>
+              <th style={THR}>Hanging lb</th>
+              <th style={THR}>Head</th>
+              <th style={THR} title="Retail lb per boxed lb">Boxed yield</th>
+              <th style={THR}>Boxed lb</th>
+              {costs && <th style={THR} title="Your boxed quote, $ per boxed lb">Boxed quote</th>}
+              {costs && <th style={THR} title="Boxed quote at which boxed and animal cost the same per retail lb">Break-even</th>}
+              {costs && <th style={THR}>Cheaper</th>}
+              <th style={THR}>Items</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.length === 0 && (
+              <tr><td colSpan={cols} style={{ ...CELL, color: C.lightBrown }}>Nothing left to buy traces to {label.toLowerCase()}.</td></tr>
+            )}
+            {rows.map(r => <SubRow key={r.subprimal} r={r} costs={costs} cols={cols} isOpen={open.has(r.subprimal)}
+              onToggle={() => setOpen(p => { const n = new Set(p); if (n.has(r.subprimal)) n.delete(r.subprimal); else n.add(r.subprimal); return n })}
+              onSet={(f, v) => onSet(sp.species, r.subprimal, f, v)} />)}
+          </tbody>
+        </table>
+      </div>
+      <div style={{ fontSize: '0.72rem', color: C.lightBrown, marginTop: 4 }}>
+        {sp.sessions
+          ? <>Yields from {sp.sessions} clean sessions, {sp.cutoutPct}% cut-out overall{sp.computedAt && <>, computed {dateLabel(sp.computedAt.slice(0, 10), { month: 'short', day: 'numeric' })}</>}.</>
+          : <span style={{ color: C.yellow }}>No clean sessions measured for {label.toLowerCase()} yet; type yields to plan.</span>}
+        {costs && sp.animalCostPerRetailLb != null && <> At {money(sp.animalCost)} per hanging lb, every retail lb costs {money(sp.animalCostPerRetailLb)} off the animal.</>}
+      </div>
+    </div>
+  )
+}
+
+function SubRow({ r, costs, cols, isOpen, onToggle, onSet }: {
+  r: SubprimalSourcing; costs: boolean; cols: number; isOpen: boolean; onToggle: () => void
+  onSet: (f: SettingField, v: string) => Promise<void>
+}) {
+  const dim = r.retailLbs <= 0
+  const cell = { ...CELL, color: dim ? C.lightBrown : C.cream }
+  const num = { ...NUM, color: dim ? C.lightBrown : C.cream }
+  return (
+    <>
+      <tr style={{ borderTop: '1px solid rgba(166,120,90,0.12)' }}>
+        <td style={{ ...cell, color: C.tan }}>{r.primal}</td>
+        <td style={cell}>{r.subprimal}</td>
+        <td style={{ ...num, fontWeight: 700 }}>{r.retailLbs > 0 ? r.retailLbs.toFixed(1) : '—'}</td>
+        <td style={num} title={r.yieldBasis === 'set' ? `Your override. Measured: ${pct(r.measuredPct)}` : r.yieldBasis ? `${r.yieldBasis === 'band' ? 'This size band' : 'All sizes'}, ${r.yieldSessions} sessions` : 'Not measured'}>
+          {costs
+            ? <NumBox value={r.yieldBasis === 'set' ? r.yieldPct : null} placeholder={r.measuredPct != null ? r.measuredPct.toFixed(2) : '%'} width={56}
+                onSave={v => onSet('yield_pct_override', v)} />
+            : pct(r.yieldPct)}
+        </td>
+        <td style={num}>{r.hangLbs != null && r.retailLbs > 0 ? r.hangLbs.toLocaleString() : '—'}</td>
+        <td style={num}>{r.head != null && r.retailLbs > 0 ? r.head : '—'}</td>
+        <td style={num}>
+          {costs
+            ? <NumBox value={r.boxedYield} placeholder="—" width={48} onSave={v => onSet('boxed_yield', v)} />
+            : (r.boxedYield != null ? r.boxedYield.toFixed(2) : '—')}
+        </td>
+        <td style={num}>{r.boxedLbs != null && r.retailLbs > 0 ? r.boxedLbs.toFixed(1) : '—'}</td>
+        {costs && <td style={num}><NumBox value={r.boxedPrice} placeholder="quote" width={60} prefix="$" onSave={v => onSet('boxed_price_per_lb', v)} /></td>}
+        {costs && <td style={num} title={r.animalCostPerRetailLb != null ? `Animal ${money(r.animalCostPerRetailLb)} per retail lb × boxed yield` : 'Needs an animal cost, a measured cut-out and a boxed yield'}>{money(r.breakEvenBoxedPrice)}</td>}
+        {costs && (
+          <td style={{ ...num, fontWeight: 700, color: r.cheaper === 'boxed' ? C.green : r.cheaper === 'animal' ? C.blue : C.lightBrown }}
+            title={r.cheaper ? `Per retail lb: boxed ${money(r.boxedCostPerRetailLb)}, animal ${money(r.animalCostPerRetailLb)}` : undefined}>
+            {r.cheaper ?? '—'}
+          </td>
+        )}
+        <td style={{ ...num, cursor: r.items.length ? 'pointer' : 'default', color: C.tan }} onClick={r.items.length ? onToggle : undefined}>
+          {r.items.length ? <>{isOpen ? '▾' : '▸'} {r.items.length}</> : '—'}
+        </td>
+      </tr>
+      {isOpen && (
+        <tr style={{ background: 'rgba(0,0,0,0.25)' }}>
+          <td colSpan={cols} style={{ padding: '0.3rem 0.75rem 0.6rem 2.4rem', fontSize: '0.8rem', color: C.cream }}>
+            {r.items.map(i => (
+              <div key={i.plu_number}>
+                {i.item_name} <span style={{ color: C.lightBrown }}>PLU {i.plu_number}</span> — {fmt(i.toBuy, i.unit)}
+                {i.unit === 'EA' && (i.noWeight
+                  ? <span style={{ color: C.yellow }}> (no package weight on file, counted as 0 lb)</span>
+                  : <span style={{ color: C.lightBrown }}> ≈ {i.retailLbs.toFixed(1)} lb</span>)}
+              </div>
+            ))}
           </td>
         </tr>
       )}
