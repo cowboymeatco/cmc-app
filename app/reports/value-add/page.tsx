@@ -49,6 +49,9 @@ interface UnmatchedTagGroup {
   names:  string[]
   curing: number
   tags:   { tag_number: string; product: string; status: string }[]
+  /** The name matches a sheet, but none of its sheets takes these pieces (a ham
+   *  on a name with only beef sheets). Absent from an older route: read as false. */
+  hasSheet?: boolean
 }
 
 // A tag's product → the column its ordered counterpart lives in.
@@ -464,7 +467,9 @@ export default function ValueAddReport() {
         out.push({
           tag: t.tag_number, status: t.status, customer: g.names.join(' / '), date: null,
           cut: '', ambiguous: false,
-          note: 'No cut sheet under this name — ask the office before cutting',
+          note: g.hasSheet
+            ? 'No hog cut sheet under this name takes this ham — ask the office before cutting'
+            : 'No cut sheet under this name — ask the office before cutting',
         })
       }
     }
@@ -945,6 +950,11 @@ export default function ValueAddReport() {
                   {g.curing > 0 && `, ${g.curing} still curing`}:{' '}
                   {g.tags.map(t => `${t.product} ${t.tag_number}${t.status === 'done' ? '✓' : ''}`).join(' · ')}
                 </span>
+                {g.hasSheet && (
+                  <span style={{ color: C.amber }}>
+                    {' '}(this name has cut sheets, but none these pieces fit, e.g. a ham where only beef sheets exist)
+                  </span>
+                )}
               </div>
             ))}
           </div>

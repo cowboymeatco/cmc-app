@@ -123,7 +123,7 @@ export async function GET(req: NextRequest) {
       [...(logs ?? []), ...strays].map(l =>
         [String(l.id), ((l as { carcass_tag?: unknown }).carcass_tag as string | null) ?? null]))
 
-    const rows = (cis ?? []).map(ci => {
+    const allRows = (cis ?? []).map(ci => {
       const data = ci.data as { killDate?: string; portion?: string } | null
       const kd = data?.killDate
       const date = dateByCi.get(ci.id as string) ?? (kd && kd !== 'Unknown' ? kd : null)
@@ -155,7 +155,8 @@ export async function GET(req: NextRequest) {
                              ? sheetCarcassIds.has(t.linked_harvest_id)
                              : cureProductFitsSpecies(t.product, ci.species as string)),
       }
-    }).filter(r =>
+    })
+    const rows = allRows.filter(r =>
       r.products.length > 0 &&
       (!from || (r.date && r.date >= from)) &&
       (!to   || (r.date && r.date <= to))
@@ -172,14 +173,27 @@ export async function GET(req: NextRequest) {
     //
     // Matched against every live sheet, not just the ones inside the date
     // window, so narrowing the dates doesn't manufacture orphans.
+    //
+    // Also any tag whose name DOES match a sheet but that no sheet will take —
+    // "CMC RETAIL" hams matched only CMC Retail beef sheets, the species check
+    // held them off every row, and because the name matched they weren't
+    // reported either, so two seals in the cooler printed nowhere (Charlie,
+    // 2026-11-30). A tag counts as placed if any sheet with value-add on it
+    // draws it, whatever the date window, for the same reason as above.
     const sheetKeys = new Set((cis ?? []).map(ci => key(ci.customer_name as string)))
+    const placed = new Set<string>()
+    for (const r of allRows) if (r.products.length) for (const t of r.cure_tags) placed.add(t.tag_number)
     const unmatchedTags = [...tagsByName.entries()]
-      .filter(([key]) => !sheetKeys.has(key))
+      .map(([key, all]) => [key, all.filter(t => !placed.has(t.tag_number))] as const)
+      .filter(([, tags]) => tags.length > 0)
       .map(([key, tags]) => ({
         key,
         names: [...(tagNamesByKey.get(key) ?? [])].sort(),
         tags,
         curing: tags.filter(t => t.status === 'curing').length,
+        // The name is on a sheet, just not one this piece fits — a different
+        // conversation with the office than a name nobody typed.
+        hasSheet: sheetKeys.has(key),
       }))
       .sort((a, b) => b.tags.length - a.tags.length)
 
