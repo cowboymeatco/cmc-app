@@ -25,6 +25,14 @@
 // cashier's added items. Those get logged for a person instead, because
 // correcting an amount underneath someone mid-transaction is worse than a
 // stale number.
+//
+// REGISTER CHANGED. An order a cashier has changed (items rung on, or the
+// invoice line taken off) is still never edited, but it is no longer skipped
+// blind: its live Clover total is compared with the QuickBooks balance, and a
+// mismatch is flagged with both amounts so Billing can show it in its own list.
+// James Wilk's 2999C was the case: $360 invoice line gone, $23.06 of pork chops
+// rung on, and nothing anywhere said so. Each new mismatch is written to the
+// log once (action 'flagged'), not every morning.
 // ──────────────────────────────────────────────────────────────────────────────
 
 import {
@@ -56,6 +64,31 @@ export interface SyncDecision {
   orderId?: string
   lineItemId?: string
   lineName?: string
+  // Set when a cashier changed the order and it no longer matches QuickBooks.
+  registerChanged?: RegisterChange
+}
+
+export interface RegisterChange {
+  registerCents: number      // Clover's live order total
+  qboCents: number           // open balance in QuickBooks
+  invoiceLineMissing: boolean // the line the sync put on the order is gone
+  extras: string[]           // names of lines a cashier added
+}
+
+// Clover's own total when it has one (it stays null until a device opens the
+// order), otherwise the sum of the line prices.
+function registerTotalCents(order: CloverOrder): number {
+  if (typeof order.total === 'number') return order.total
+  return lineItemsOf(order).reduce((s, li) => s + (li.price ?? 0), 0)
+}
+
+const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`
+
+function registerChangeReason(c: RegisterChange): string {
+  const what = c.invoiceLineMissing
+    ? 'invoice line missing'
+    : `counter added ${c.extras.join(', ') || 'items'}`
+  return `Register ${dollars(c.registerCents)} / QuickBooks ${dollars(c.qboCents)}, ${what}`
 }
 
 async function classify(inv: OpenInvoice, order: CloverOrder | undefined, recordedOrders: Set<string>): Promise<SyncDecision> {
@@ -78,6 +111,24 @@ async function classify(inv: OpenInvoice, order: CloverOrder | undefined, record
     // exists and the amount already matches — costs no API calls at all.
     const lineItems = lineItemsOf(order)
     const extras = lineItems.filter(li => li.name !== order.title)
+    const invoiceLineMissing = !lineItems.some(li => li.name === order.title)
+
+    // A cashier changed the order. Never touch it, but compare what the
+    // register would charge with what QuickBooks says is owed, and say so
+    // with both amounts. No API call: the total came back with the order list.
+    if (extras.length > 0 || invoiceLineMissing) {
+      const registerCents = registerTotalCents(order)
+      if (invoiceLineMissing || registerCents !== inv.balanceCents) {
+        const change: RegisterChange = {
+          registerCents,
+          qboCents: inv.balanceCents,
+          invoiceLineMissing,
+          extras: extras.map(li => li.name ?? 'unnamed'),
+        }
+        return { ...skip(registerChangeReason(change)), registerChanged: change }
+      }
+    }
+
     if (extras.length > 0) {
       return skip(`cashier added ${extras.map(li => li.name ?? 'unnamed').join(', ')} — needs a person`)
     }
@@ -158,13 +209,14 @@ export interface SyncResult {
   created: SyncDecision[]
   updated: SyncDecision[]
   skipped: SyncDecision[]
+  flagged: SyncDecision[] // register-changed orders logged for the first time this run
   errors: { decision: SyncDecision; error: string }[]
   deferred: number // work left for the next run because of the per-run cap
 }
 
 export async function runSync(triggeredBy: 'cron' | 'manual', ctx?: ReconcileContext): Promise<SyncResult> {
   const decisions = await planSync(ctx)
-  const result: SyncResult = { created: [], updated: [], skipped: [], errors: [], deferred: 0 }
+  const result: SyncResult = { created: [], updated: [], skipped: [], flagged: [], errors: [], deferred: 0 }
   const rows: Record<string, unknown>[] = []
   let writes = 0
 
@@ -209,6 +261,31 @@ export async function runSync(triggeredBy: 'cron' | 'manual', ctx?: ReconcileCon
       const error = e instanceof Error ? e.message : String(e)
       result.errors.push({ decision: d, error })
       rows.push(logRow(d, triggeredBy, d.action === 'create' ? 'created' : 'updated', 'error', error))
+    }
+  }
+
+  // Register changes: skips are not logged, but a mismatch a cashier made is
+  // worth a record. Log each one the first time it shows up. Same order and
+  // same wording (which carries both amounts) means it was already written,
+  // so the 5am run doesn't add the same row every day. If the log can't be
+  // read, write nothing rather than risk a duplicate every run; the live list
+  // on Billing still shows it.
+  const changed = result.skipped.filter(d => d.registerChanged && d.orderId)
+  if (changed.length > 0) {
+    const { data: seen, error } = await supabaseAdmin
+      .from('clover_ringup_sweep_log')
+      .select('clover_order_id, reason')
+      .eq('action', 'flagged')
+      .in('clover_order_id', changed.map(d => d.orderId as string))
+    if (error) {
+      console.error(`register sync flag lookup failed: ${error.message}`)
+    } else {
+      const already = new Set((seen ?? []).map(r => `${r.clover_order_id}|${r.reason}`))
+      for (const d of changed) {
+        if (already.has(`${d.orderId}|${d.reason}`)) continue
+        result.flagged.push(d)
+        rows.push(logRow(d, triggeredBy, 'flagged', 'ok', ''))
+      }
     }
   }
 

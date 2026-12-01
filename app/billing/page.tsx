@@ -107,6 +107,12 @@ interface SyncDecision {
   action: 'create' | 'update' | 'skip'
   reason: string
   orderId?: string
+  registerChanged?: {
+    registerCents: number
+    qboCents: number
+    invoiceLineMissing: boolean
+    extras: string[]
+  }
 }
 interface SweepData {
   wouldRemove: SweepDecision[]
@@ -114,6 +120,7 @@ interface SweepData {
   orphans: SweepDecision[]
   wouldCreate: SyncDecision[]
   wouldUpdate: SyncDecision[]
+  registerChanged?: SyncDecision[] // optional so an older server response still renders
   needsPerson: SyncDecision[]
   history: SweepLogRow[]
 }
@@ -216,6 +223,7 @@ export default function BillingPage() {
       const parts: string[] = []
       if (json.created?.length) parts.push(`${json.created.length} added`)
       if (json.updated?.length) parts.push(`${json.updated.length} amount(s) corrected`)
+      if (json.flagged?.length) parts.push(`${json.flagged.length} register change(s) flagged`)
       if (json.removed?.length) parts.push(`${json.removed.length} removed`)
       if (json.deferred) parts.push(`${json.deferred} left — press again to continue`)
       if (json.errors?.length) parts.push(`${json.errors.length} failed`)
@@ -512,7 +520,8 @@ Only do this if the invoice was deleted on purpose or re-done under a new number
           ) : (
             <>
               {sweep.wouldCreate.length === 0 && sweep.wouldUpdate.length === 0 &&
-               sweep.wouldRemove.length === 0 && sweep.needsPerson.length === 0 && sweep.orphans.length === 0 && (
+               sweep.wouldRemove.length === 0 && sweep.needsPerson.length === 0 && sweep.orphans.length === 0 &&
+               (sweep.registerChanged?.length ?? 0) === 0 && (
                 <div style={{ color: C.green, fontSize: '0.83rem' }}>
                   Register is in sync with QuickBooks — nothing to add, correct or remove.
                 </div>
@@ -558,6 +567,38 @@ Only do this if the invoice was deleted on purpose or re-done under a new number
                     The invoice behind each of these was deleted in QuickBooks (usually re-done under a
                     new number). The ticket can still be rung up, so a customer could be charged twice.
                     Check the customer&apos;s invoices, then remove it.
+                  </div>
+                </div>
+              )}
+
+              {(sweep.registerChanged?.length ?? 0) > 0 && (
+                <div style={{ fontSize: '0.78rem', color: C.yellow, marginBottom: '0.5rem' }}>
+                  <div style={{ marginBottom: '0.25rem' }}>
+                    ⚠ Register changed ({sweep.registerChanged!.length}) — doesn&apos;t match QuickBooks, left untouched:
+                  </div>
+                  {sweep.registerChanged!.map(d => {
+                    const c = d.registerChanged!
+                    return (
+                      <div key={d.docNumber} style={{ paddingLeft: '0.6rem', color: C.lightBrown, marginBottom: '0.15rem' }}>
+                        <span style={{ color: C.cream }}>{d.title}</span>:{' '}
+                        <span style={{ fontFamily: 'monospace', color: C.yellow }}>
+                          Register ${(c.registerCents / 100).toFixed(2)} / QuickBooks ${(c.qboCents / 100).toFixed(2)}
+                        </span>
+                        {c.invoiceLineMissing
+                          ? <span style={{ color: C.red }}>, invoice line missing</span>
+                          : <>, counter added {c.extras.join(', ') || 'items'}</>}
+                      </div>
+                    )
+                  })}
+                  {/* A counter add-on with the invoice line still there is normal
+                      (Tana Cates's summer sausage). A missing invoice line is not:
+                      the ticket no longer charges for the invoice (James Wilk 2999C). */}
+                  <div style={{ paddingLeft: '0.6rem', marginTop: '0.35rem', color: C.lightBrown, fontStyle: 'italic' }}>
+                    A cashier changed these orders at the counter. If the invoice line is still there
+                    and something was added, that&apos;s normal: the ticket is the sale of record. If the
+                    invoice line is missing, the ticket no longer charges for the invoice, so check
+                    whether the customer paid it some other way before it&apos;s rung up. The sync
+                    never edits these; a person decides.
                   </div>
                 </div>
               )}
@@ -629,7 +670,7 @@ Only do this if the invoice was deleted on purpose or re-done under a new number
                             {new Date(h.created_at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}
                           </td>
                           <td style={{ ...TD, fontSize: '0.78rem' }}>{h.title || h.doc_number}</td>
-                          <td style={{ ...TD, fontSize: '0.78rem', color: h.status === 'error' ? C.red : h.action === 'removed' ? C.green : C.lightBrown }}>
+                          <td style={{ ...TD, fontSize: '0.78rem', color: h.status === 'error' ? C.red : h.action === 'removed' ? C.green : h.action === 'flagged' ? C.yellow : C.lightBrown }}>
                             {h.status === 'error' ? 'error' : h.action}{h.triggered_by === 'manual' ? ' (manual)' : ''}
                           </td>
                           <td style={{ ...TD, fontSize: '0.75rem', color: C.lightBrown }}>{h.error || h.reason}</td>

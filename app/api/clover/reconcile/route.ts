@@ -37,9 +37,12 @@ export async function GET() {
       orphans: sweepDecisions.filter(d => d.orphan),
       wouldCreate: syncDecisions.filter(d => d.action === 'create'),
       wouldUpdate: syncDecisions.filter(d => d.action === 'update'),
+      // Orders a cashier changed that no longer match QuickBooks, with both
+      // amounts. Shown in their own list, above needsPerson.
+      registerChanged: syncDecisions.filter(d => d.action === 'skip' && d.registerChanged),
       // Only the skips that need a human — "amount current" is the steady
       // state and would drown the interesting ones.
-      needsPerson: syncDecisions.filter(d => d.action === 'skip' && d.reason.includes('needs a person')),
+      needsPerson: syncDecisions.filter(d => d.action === 'skip' && !d.registerChanged && d.reason.includes('needs a person')),
       history: history.data ?? [],
       historyError: history.error?.message,
     })
@@ -70,6 +73,7 @@ export async function POST(req: NextRequest) {
       phase: 'sync',
       created: sync.created,
       updated: sync.updated,
+      flagged: sync.flagged,
       deferred: sync.deferred,
       errors: sync.errors,
     })
