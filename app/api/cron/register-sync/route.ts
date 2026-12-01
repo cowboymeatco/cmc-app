@@ -46,6 +46,7 @@ export async function GET(req: NextRequest) {
       phase: 'sync',
       created: sync.created.length,
       updated: sync.updated.length,
+      flagged: sync.flagged.length,
       deferred: sync.deferred,
       errors: sync.errors.length,
     })
