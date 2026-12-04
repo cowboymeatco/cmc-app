@@ -1,12 +1,13 @@
 'use client'
 
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useState, useCallback, useRef } from 'react'
 import Link from 'next/link'
 import { HarvestAppointment, HarvestLog, ChillLog, AnimalReceivingLog, CorrectiveAction } from '@/lib/types'
 import { setFeedbackContext, clearFeedbackContext } from '@/lib/feedbackTelemetry'
 import { isoDate, isoDateTime, addDaysISO } from '@/lib/dates'
 import { splitsIntoHalves, WHOLE_WEIGHT_LABEL } from '@/lib/carcass'
 import ScaleReadButton from '@/components/ScaleReadButton'
+import { onScalePrint } from '@/lib/riceLake'
 
 type Tab = 'parta' | 'partb' | 'worksheet' | 'harvestlog' | 'chill'
 
@@ -769,6 +770,9 @@ function PartBTab({ date }: { date: string }) {
   const [rows, setRows]         = useState<PartBRow[]>([])
   const [loading, setLoading]   = useState(false)
   const [carModal, setCarModal] = useState<{ rowIdx: number; type: 'zero_tolerance' | 'hot_water' } | null>(null)
+  const [scaleMsg, setScaleMsg] = useState<{ text: string; ok: boolean } | null>(null)
+  const rowsRef = useRef(rows)
+  useEffect(() => { rowsRef.current = rows }, [rows])
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -807,6 +811,33 @@ function PartBTab({ date }: { date: string }) {
   }, [date])
 
   useEffect(() => { load() }, [load])
+
+  // PRINT on the rail-scale indicator drops the gross weight into the open
+  // carcass: Left then Right for a split carcass, the one weight for a whole
+  // one. It never overwrites a weight already in a field, and nothing saves —
+  // staff still check it and press Save Weights.
+  useEffect(() => onScalePrint(({ lbs }) => {
+    const i = rowsRef.current.findIndex(r => r.expanded)
+    if (i < 0) { setScaleMsg({ text: 'Scale: open a carcass to take the weight.', ok: false }); return }
+    const { log, fields } = rowsRef.current[i]
+    const value = String(Math.round(lbs * 10) / 10)
+    const who   = log.carcass_tag || fields.carcassTag ? `Tag ${fields.carcassTag || log.carcass_tag}` : `#${log.harvest_order ?? '—'}`
+    let target: keyof PartBFields | null = null
+    let label = ''
+    if (splitsIntoHalves(log.species, log.sex)) {
+      if (!fields.half1.trim())      { target = 'half1'; label = 'Left Half' }
+      else if (!fields.half2.trim()) { target = 'half2'; label = 'Right Half' }
+    } else if (!fields.whole.trim()) { target = 'whole'; label = 'weight' }
+    if (!target) { setScaleMsg({ text: `Scale: weights already filled on ${who} — clear one to re-weigh.`, ok: false }); return }
+    setRows(p => p.map((r, j) => j === i ? { ...r, fields: { ...r.fields, [target]: value } } : r))
+    setScaleMsg({ text: `Scale: ${value} lb → ${label}, ${who}. Check it, then Save Weights.`, ok: true })
+  }), [])
+
+  useEffect(() => {
+    if (!scaleMsg) return
+    const t = setTimeout(() => setScaleMsg(null), 6000)
+    return () => clearTimeout(t)
+  }, [scaleMsg])
 
   const updRow   = (i: number, ch: Partial<PartBRow>)   => setRows(p => p.map((r, j) => j === i ? { ...r, ...ch } : r))
   const updField = (i: number, ch: Partial<PartBFields>) => setRows(p => p.map((r, j) => j === i ? { ...r, fields: { ...r.fields, ...ch } } : r))
@@ -877,6 +908,17 @@ function PartBTab({ date }: { date: string }) {
 
   return (
     <div>
+      {scaleMsg && (
+        <div role="status" style={{
+          position: 'sticky', top: 0, zIndex: 5, marginBottom: '0.65rem', padding: '0.6rem 0.9rem', borderRadius: 4,
+          fontSize: '0.85rem', fontWeight: 600,
+          background: scaleMsg.ok ? 'rgba(76,175,80,0.15)' : 'rgba(217,119,6,0.15)',
+          border: `1px solid ${scaleMsg.ok ? 'rgba(76,175,80,0.5)' : 'rgba(217,119,6,0.5)'}`,
+          color: scaleMsg.ok ? C.green : '#D97706',
+        }}>
+          {scaleMsg.text}
+        </div>
+      )}
       {rows.length > 0 && (
         <div style={{ color: C.lightBrown, fontSize: '0.8rem', marginBottom: '0.65rem' }}>
           {rows.length} carcass{rows.length === 1 ? '' : 'es'} on the rail for this date, in kill order — every producer. Carcasses drop off once Part B is complete and they&apos;re checked into the cooler.
@@ -1010,10 +1052,20 @@ function PartBTab({ date }: { date: string }) {
                     <button onClick={() => saveWeights(i)} disabled={row.saving === 'weights'} style={{ ...BTN(C.tan), opacity: row.saving === 'weights' ? 0.6 : 1 }}>
                       {row.saving === 'weights' ? 'Saving…' : 'Save Weights'}
                     </button>
-                    {row.log.hot_carcass_weight_lbs != null && row.log.carcass_tag && (
-                      <button onClick={() => printCarcassTags(row.log)} style={{ ...BTN('rgba(166,120,90,0.15)', C.tan), border: '1px solid rgba(166,120,90,0.3)' }}>
-                        🏷 Print Tags
-                      </button>
+                    {(() => {
+                      // Always on screen so staff know it's there; usable once the
+                      // tag # and weights are saved, since the tags print both.
+                      const ready = row.log.hot_carcass_weight_lbs != null && !!row.log.carcass_tag
+                      return (
+                        <button onClick={() => { if (ready) printCarcassTags(row.log) }} disabled={!ready}
+                          title={ready ? 'Print the carcass tags' : 'Enter the Carcass Tag # and weights, then Save Weights to print tags'}
+                          style={{ ...BTN('rgba(166,120,90,0.15)', C.tan), border: '1px solid rgba(166,120,90,0.3)', opacity: ready ? 1 : 0.45, cursor: ready ? 'pointer' : 'not-allowed' }}>
+                          🏷 Print Tags
+                        </button>
+                      )
+                    })()}
+                    {!(row.log.hot_carcass_weight_lbs != null && row.log.carcass_tag) && (
+                      <span style={{ fontSize: '0.75rem', color: C.lightBrown }}>Save tag # and weights to print tags</span>
                     )}
                   </div>
                 </div>

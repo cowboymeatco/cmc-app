@@ -16,9 +16,14 @@
 //   `XG` + CR sent by the computer (gross weight, one line):
 //          0.0 lb
 //
-// We ask with XG. A carcass on a rail swings, so one reading isn't enough:
-// readWeight() asks until two readings in a row agree, and reports motion if
-// they never do within the time allowed.
+// The Read button asks with XG. A carcass on a rail swings, so one reading
+// isn't enough: readWeight() asks until two readings in a row agree, and
+// reports motion if they never do within the time allowed.
+//
+// The PRINT key works too (2026-12-04): onScalePrint() listens on the open
+// port and hands over the GROSS line of each ticket. The indicator only
+// sends what it shows; whether it waits for the load to settle is the
+// indicator's motion setting, not this code.
 
 export interface ScaleReading {
   lbs:     number
@@ -55,9 +60,18 @@ export function parseWeightLine(line: string): { lbs: number; raw: string } | nu
 }
 
 // ── Port management ───────────────────────────────────────────────────────────
+//
+// One read loop owns the port's reader for as long as the page is open and
+// hands every line to whoever is listening: an XG request from the Read button
+// waiting for its answer, and the PRINT-key listener on Part B. Two readers
+// can't share one port, so everything goes through this loop.
 
 const BAUD = 9600
 let port: SerialPort | null = null
+let opening: Promise<void> | null = null
+let looping = false
+const lineListeners = new Set<(line: string) => void>()
+const printListeners = new Set<(r: { lbs: number; raw: string }) => void>()
 
 export function scaleStatus(): ScaleStatus {
   if (typeof navigator === 'undefined' || !navigator.serial) return 'unsupported'
@@ -74,6 +88,7 @@ export async function reconnectScale(): Promise<boolean> {
   const ports = await navigator.serial.getPorts()
   if (ports.length === 0) return false
   port = ports[0]
+  if (printListeners.size > 0) void startListening()
   return true
 }
 
@@ -82,59 +97,121 @@ export async function chooseScalePort(): Promise<boolean> {
   if (typeof navigator === 'undefined' || !navigator.serial) return false
   try {
     port = await navigator.serial.requestPort()
-    return true
   } catch {
     return false   // user closed the picker
   }
-}
-
-async function ensureOpen(p: SerialPort): Promise<void> {
-  if (p.readable && p.writable) return
-  await p.open({ baudRate: BAUD, dataBits: 8, stopBits: 1, parity: 'none' })
+  if (printListeners.size > 0) void startListening()
+  return true
 }
 
 /**
- * One XG round trip: send the command, read lines until one parses as a
- * weight or the deadline passes. Resolves null on timeout. The port stays open
- * between calls; only the reader/writer locks are taken and released.
+ * Open the port if it isn't, and make sure the read loop is running. A serial
+ * error can leave the port open but with no readable stream; Chrome then
+ * refuses a second open() ("The port is already open"), so close it and open
+ * it fresh.
  */
-async function askOnce(p: SerialPort, timeoutMs: number): Promise<{ lbs: number; raw: string } | null> {
-  if (!p.readable || !p.writable) throw new Error('Scale port is not open')
-
-  const writer = p.writable.getWriter()
-  try {
-    await writer.write(new TextEncoder().encode('XG\r\n'))
-  } finally {
-    writer.releaseLock()
-  }
-
-  const reader  = p.readable.getReader()
-  const decoder = new TextDecoder()
-  let buffer    = ''
-  const deadline = Date.now() + timeoutMs
-  try {
-    while (Date.now() < deadline) {
-      const remaining = deadline - Date.now()
-      const chunk = await Promise.race([
-        reader.read(),
-        new Promise<'timeout'>(res => setTimeout(() => res('timeout'), remaining)),
-      ])
-      if (chunk === 'timeout') break
-      if (chunk.done) break
-      buffer += decoder.decode(chunk.value, { stream: true })
-      // The indicator ends lines with CR/LF; split on either so a lone CR works too.
-      const lines = buffer.split(/\r\n|\r|\n/)
-      buffer = lines.pop() ?? ''
-      for (const line of lines) {
-        const w = parseWeightLine(line)
-        if (w) return w
+async function ensureOpen(p: SerialPort): Promise<void> {
+  if (opening) return opening
+  opening = (async () => {
+    if (!(p.readable && p.writable)) {
+      try {
+        await p.open({ baudRate: BAUD, dataBits: 8, stopBits: 1, parity: 'none' })
+      } catch (e) {
+        if (!(e instanceof Error) || !/already open/i.test(e.message)) throw e
+        try { await p.close() } catch { /* stuck half-open — open() below says if it's still held */ }
+        await p.open({ baudRate: BAUD, dataBits: 8, stopBits: 1, parity: 'none' })
       }
     }
-    return null
+    if (!looping) void readLoop(p)
+  })()
+  try { await opening } finally { opening = null }
+}
+
+async function readLoop(p: SerialPort): Promise<void> {
+  looping = true
+  const decoder = new TextDecoder()
+  let buffer = ''
+  try {
+    // A non-fatal error (framing, parity, a break on the line) ends one reader
+    // but hands back a fresh `readable`; keep going while there is one.
+    while (p.readable) {
+      const reader = p.readable.getReader()
+      try {
+        for (;;) {
+          const { value, done } = await reader.read()
+          if (done) break
+          buffer += decoder.decode(value, { stream: true })
+          // The indicator ends lines with CR/LF; split on either so a lone CR works too.
+          const lines = buffer.split(/\r\n|\r|\n/)
+          buffer = lines.pop() ?? ''
+          for (const line of lines) dispatch(line)
+        }
+      } catch {
+        // fall through and try the next readable
+      } finally {
+        reader.releaseLock()
+      }
+    }
   } finally {
-    // Cancel any pending read so the lock can be released without hanging.
-    try { await reader.cancel() } catch { /* already closed */ }
-    reader.releaseLock()
+    looping = false
+  }
+}
+
+function dispatch(line: string): void {
+  for (const fn of [...lineListeners]) fn(line)
+  // Only a PRINT ticket carries the word GROSS; the XG reply is a bare weight,
+  // so a Read click never looks like a PRINT press.
+  if (printListeners.size > 0 && /\bGROSS\b/i.test(line)) {
+    const w = parseWeightLine(line)
+    if (w) for (const fn of [...printListeners]) fn(w)
+  }
+}
+
+async function startListening(): Promise<void> {
+  if (!port) return
+  try { await ensureOpen(port) } catch { /* Read shows the error when it's pressed */ }
+}
+
+/**
+ * Call `onWeight` with the gross weight each time the indicator's PRINT key is
+ * pressed. Opens the port if a grant already exists; otherwise starts as soon
+ * as the user picks one with the Read/Connect button. Returns an unsubscribe.
+ * The port stays open after the last listener leaves, ready for the next.
+ */
+export function onScalePrint(onWeight: (r: { lbs: number; raw: string }) => void): () => void {
+  printListeners.add(onWeight)
+  if (port) void startListening()
+  else void reconnectScale()
+  return () => { printListeners.delete(onWeight) }
+}
+
+/**
+ * One XG round trip: send the command, wait for the next line that parses as a
+ * weight or for the deadline. Resolves null on timeout.
+ */
+async function askOnce(p: SerialPort, timeoutMs: number): Promise<{ lbs: number; raw: string } | null> {
+  if (!p.writable) throw new Error('Scale port is not open')
+
+  const sub: { listener?: (line: string) => void } = {}
+  const answer = new Promise<{ lbs: number; raw: string } | null>(resolve => {
+    const timer = setTimeout(() => resolve(null), timeoutMs)
+    sub.listener = line => {
+      const w = parseWeightLine(line)
+      if (w) { clearTimeout(timer); resolve(w) }
+    }
+    lineListeners.add(sub.listener)
+  })
+
+  try {
+    const writer = p.writable.getWriter()
+    try {
+      await writer.write(new TextEncoder().encode('XG\r\n'))
+    } finally {
+      writer.releaseLock()
+    }
+    return await answer
+  } finally {
+    if (sub.listener) lineListeners.delete(sub.listener)
   }
 }
 
