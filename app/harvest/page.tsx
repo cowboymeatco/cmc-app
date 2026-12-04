@@ -58,7 +58,7 @@ function tempColor(t: number | null) {
 }
 
 // ── Carcass tag print (2.4" × 5" Brother DK continuous, Code 128) ─────────────
-function printCarcassTags(h: HarvestLog) {
+function printCarcassTags(h: HarvestLog): boolean {
   const dateStr   = new Date(h.harvest_date + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
   const totalHCW  = h.hot_carcass_weight_lbs
   const avgHalfWt = totalHCW != null ? (totalHCW / 2) : null
@@ -133,10 +133,12 @@ function printCarcassTags(h: HarvestLog) {
   <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.6/dist/JsBarcode.all.min.js"><\/script>
   <style>${css}</style></head><body>
   ${labelsHtml}
-  <script>window.onload=function(){window.print()};<\/script>
+  <script>window.onafterprint=function(){window.close()};window.onload=function(){window.print()};<\/script>
   </body></html>`
   const w = window.open('', '_blank', 'width=300,height=580')
-  if (w) { w.document.write(html); w.document.close() }
+  if (!w) return false   // pop-up blocked
+  w.document.write(html); w.document.close()
+  return true
 }
 
 // ── Shared small components ────────────────────────────────────────────────────
@@ -801,7 +803,10 @@ function PartBTab({ date }: { date: string }) {
         hwTemp:     log.intervention_temp_f != null ? String(log.intervention_temp_f) : '',
         hwDirect:   log.direct_observation ?? false,
         coolerTemp: log.initial_cooler_temp_f != null ? String(log.initial_cooler_temp_f) : '',
-        carcassTag: log.carcass_tag ?? '',
+        // No tag # yet → default to the kill order, so the scale's PRINT key
+        // can save and print without anyone typing one. Change it if the
+        // carcass gets a different tag.
+        carcassTag: log.carcass_tag || (log.harvest_order != null ? String(log.harvest_order) : ''),
         notes:      log.notes ?? '',
       },
       expanded: false,
@@ -812,26 +817,118 @@ function PartBTab({ date }: { date: string }) {
 
   useEffect(() => { load() }, [load])
 
-  // PRINT on the rail-scale indicator drops the gross weight into the open
-  // carcass: Left then Right for a split carcass, the one weight for a whole
-  // one. It never overwrites a weight already in a field, and nothing saves —
-  // staff still check it and press Save Weights.
-  useEffect(() => onScalePrint(({ lbs }) => {
-    const i = rowsRef.current.findIndex(r => r.expanded)
-    if (i < 0) { setScaleMsg({ text: 'Scale: open a carcass to take the weight.', ok: false }); return }
-    const { log, fields } = rowsRef.current[i]
-    const value = String(Math.round(lbs * 10) / 10)
-    const who   = log.carcass_tag || fields.carcassTag ? `Tag ${fields.carcassTag || log.carcass_tag}` : `#${log.harvest_order ?? '—'}`
-    let target: keyof PartBFields | null = null
-    let label = ''
-    if (splitsIntoHalves(log.species, log.sex)) {
-      if (!fields.half1.trim())      { target = 'half1'; label = 'Left Half' }
-      else if (!fields.half2.trim()) { target = 'half2'; label = 'Right Half' }
-    } else if (!fields.whole.trim()) { target = 'whole'; label = 'weight' }
-    if (!target) { setScaleMsg({ text: `Scale: weights already filled on ${who} — clear one to re-weigh.`, ok: false }); return }
-    setRows(p => p.map((r, j) => j === i ? { ...r, fields: { ...r.fields, [target]: value } } : r))
-    setScaleMsg({ text: `Scale: ${value} lb → ${label}, ${who}. Check it, then Save Weights.`, ok: true })
-  }), [])
+  // The rail-scale indicator's PRINT key runs Part B weighing hands-free, so
+  // the crew uses the waterproof button instead of the laptop (Charlie,
+  // 2026-12-04):
+  //
+  //   One press  — the weight goes into the open carcass: Left then Right for a
+  //                split carcass, the one weight for a whole one. With no
+  //                carcass open, the first unweighed one in kill order opens.
+  //                Once every weight is in, the next press saves the weights,
+  //                prints the tags and opens the next unweighed carcass.
+  //   Two presses within DOUBLE_MS — reprint the tags of the carcass just
+  //                finished (jammed or smeared tag).
+  //
+  // A filled weight is never overwritten from the scale. Waiting DOUBLE_MS to
+  // tell one press from two means each weight lands a moment after the press.
+  const DOUBLE_MS = 1500
+  const lastDoneRef = useRef<HarvestLog | null>(null)
+  const pressRef    = useRef<{ lbs: number; timer: ReturnType<typeof setTimeout> } | null>(null)
+  const busyRef     = useRef(false)
+
+  useEffect(() => {
+    const tagOf = (log: HarvestLog, fields?: PartBFields) => {
+      const t = fields?.carcassTag || log.carcass_tag
+      return t ? `Tag ${t}` : `#${log.harvest_order ?? '—'}`
+    }
+    const firstUnweighed = (list: PartBRow[], after = -1) =>
+      list.findIndex((r, j) => j > after && r.log.hot_carcass_weight_lbs == null)
+    const openOnly = (idx: number) => {
+      const next = rowsRef.current.map((r, j) => ({ ...r, expanded: j === idx }))
+      rowsRef.current = next
+      setRows(next)
+    }
+
+    function reprint() {
+      const log = lastDoneRef.current
+      if (!log) { setScaleMsg({ text: 'Scale: no tags printed yet to reprint.', ok: false }); return }
+      if (!printCarcassTags(log)) { setScaleMsg({ text: 'Scale: pop-ups are blocked — allow pop-ups for this site to print tags.', ok: false }); return }
+      setScaleMsg({ text: `Scale: reprinting tags for ${tagOf(log)}.`, ok: true })
+    }
+
+    async function finish(i: number) {
+      const { log, fields } = rowsRef.current[i]
+      const split = splitsIntoHalves(log.species, log.sex)
+      const h1  = split && fields.half1 ? parseFloat(fields.half1) : null
+      const h2  = split && fields.half2 ? parseFloat(fields.half2) : null
+      const hcw = split ? (h1 != null && h2 != null ? h1 + h2 : h1 ?? h2) : (fields.whole ? parseFloat(fields.whole) : null)
+      const tag = fields.carcassTag.trim() || (log.harvest_order != null ? String(log.harvest_order) : '')
+      if (!tag) { setScaleMsg({ text: `Scale: ${tagOf(log, fields)} needs a Carcass Tag # before it can save.`, ok: false }); return }
+      setScaleMsg({ text: `Scale: saving ${tagOf(log, fields)}…`, ok: true })
+      const res  = await fetch('/api/harvest', { method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: log.id, carcass_tag: tag, half_1_weight_lbs: h1, half_2_weight_lbs: h2, hot_carcass_weight_lbs: hcw }) })
+      const json = await res.json().catch(() => ({ error: 'no response' }))
+      if (!res.ok || json.error) { setScaleMsg({ text: `Scale: save failed for ${tagOf(log, fields)} — nothing printed. Save it from the laptop.`, ok: false }); return }
+      const saved: HarvestLog = { ...log, ...json }
+      const updated = rowsRef.current.map(r => r.log.id === log.id ? { ...r, log: saved, fields: { ...r.fields, carcassTag: tag } } : r)
+      rowsRef.current = updated
+      setRows(updated)
+      lastDoneRef.current = saved
+      const printed = printCarcassTags(saved)
+      const nextIdx = firstUnweighed(rowsRef.current, i)
+      openOnly(nextIdx)
+      const after = nextIdx >= 0 ? ` Next: ${tagOf(rowsRef.current[nextIdx].log, rowsRef.current[nextIdx].fields)}.` : ' All carcasses weighed.'
+      setScaleMsg(printed
+        ? { text: `Scale: saved ${tagOf(saved)}, printing tags.${after}`, ok: true }
+        : { text: `Scale: saved ${tagOf(saved)}, but pop-ups are blocked so no tags printed — allow pop-ups for this site.${after}`, ok: false })
+    }
+
+    async function single(lbs: number) {
+      let i = rowsRef.current.findIndex(r => r.expanded)
+      if (i < 0) {
+        i = firstUnweighed(rowsRef.current)
+        if (i < 0) { setScaleMsg({ text: 'Scale: no carcass waiting for weights.', ok: false }); return }
+        openOnly(i)
+      }
+      const { log, fields } = rowsRef.current[i]
+      let target: 'half1' | 'half2' | 'whole' | null = null
+      let label = ''
+      if (splitsIntoHalves(log.species, log.sex)) {
+        if (!fields.half1.trim())      { target = 'half1'; label = 'Left Half' }
+        else if (!fields.half2.trim()) { target = 'half2'; label = 'Right Half' }
+      } else if (!fields.whole.trim()) { target = 'whole'; label = 'weight' }
+      if (!target) { await finish(i); return }
+      const value = String(Math.round(lbs * 10) / 10)
+      const t = target
+      const next = rowsRef.current.map((r, j) => j === i ? { ...r, fields: { ...r.fields, [t]: value } } : r)
+      rowsRef.current = next
+      setRows(next)
+      setScaleMsg({ text: `Scale: ${value} lb → ${label}, ${tagOf(log, fields)}. Press PRINT again when weights are in to save and print tags.`, ok: true })
+    }
+
+    const off = onScalePrint(({ lbs }) => {
+      if (busyRef.current) return
+      if (pressRef.current) {
+        clearTimeout(pressRef.current.timer)
+        pressRef.current = null
+        reprint()
+        return
+      }
+      pressRef.current = {
+        lbs,
+        timer: setTimeout(() => {
+          pressRef.current = null
+          busyRef.current = true
+          single(lbs).finally(() => { busyRef.current = false })
+        }, DOUBLE_MS),
+      }
+    })
+    return () => {
+      off()
+      if (pressRef.current) clearTimeout(pressRef.current.timer)
+      pressRef.current = null
+    }
+  }, [])
 
   useEffect(() => {
     if (!scaleMsg) return
