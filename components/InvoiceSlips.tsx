@@ -1,8 +1,8 @@
 'use client'
 
-import { useEffect, useRef } from 'react'
+import { useEffect } from 'react'
 import { createPortal } from 'react-dom'
-import JsBarcode from 'jsbarcode'
+import Barcode from '@/components/Barcode'
 
 // Print-only barcode slips for register ring-up. Each slip carries a Code 128
 // of the QBO invoice DocNumber — scanned into the Clover order search it types
@@ -18,23 +18,6 @@ export interface SlipInvoice {
   docNumber: string
   customerName: string
   txnDate: string
-}
-
-function Barcode({ value }: { value: string }) {
-  const ref = useRef<SVGSVGElement>(null)
-  useEffect(() => {
-    if (!ref.current) return
-    JsBarcode(ref.current, value, {
-      format: 'CODE128',
-      displayValue: false,
-      width: 2,
-      height: 56,
-      margin: 8,
-      lineColor: '#000',
-      background: '#fff',
-    })
-  }, [value])
-  return <svg ref={ref} />
 }
 
 export default function InvoiceSlips({ invoices, onDone }: { invoices: SlipInvoice[]; onDone: () => void }) {

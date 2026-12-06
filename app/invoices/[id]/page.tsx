@@ -2,6 +2,7 @@
 import { use, useEffect, useState } from 'react'
 import Link from 'next/link'
 import { dateLabel } from '@/lib/dates'
+import Barcode from '@/components/Barcode'
 
 // One invoice, laid out the app's own way, ready to print. Read from the
 // app's copy of QuickBooks, so it opens even when QuickBooks is down.
@@ -48,6 +49,10 @@ export default function InvoicePage({ params }: { params: Promise<{ id: string }
   const paid = Math.round(payments.reduce((s, p) => s + Number(p.amount), 0) * 100) / 100
   // The last line QuickBooks sends is its own total (a subtotal with no words); the total row below shows it.
   const shown = lines.filter(l => !(l.kind === 'subtotal' && !l.description))
+  // Unpaid invoices carry a barcode of the invoice number. At the register it's
+  // scanned into the Clover Orders search, which filters to the open order
+  // titled "NAME — INV <number>". Paid and voided invoices have nothing to ring up.
+  const scanCode = inv.status === 'open' && inv.balance > 0.004 && inv.doc_number ? inv.doc_number : null
 
   return (
     <main className="inv-page">
@@ -63,6 +68,10 @@ export default function InvoicePage({ params }: { params: Promise<{ id: string }
         .inv-text td { padding-top: 12px; font-weight: 700; border-bottom: 1px solid #ddd; }
         .inv-sub td { font-weight: 700; border-bottom: 1px solid #bbb; }
         .inv-void { color: #b00; font-weight: 700; font-size: 18px; }
+        .inv-scan { margin-top: 8px; display: inline-block; text-align: center; line-height: 1.2; }
+        .inv-scan svg { display: block; max-width: 260px; height: auto; }
+        .inv-scan-text { font-family: monospace; font-size: 12px; }
+        .inv-scan-hint { font-size: 10px; color: #555; }
         @media print {
           .inv-bar, .no-print { display: none !important; }
           .inv-page { padding: 0; }
@@ -91,6 +100,13 @@ export default function InvoicePage({ params }: { params: Promise<{ id: string }
             {inv.due_date && <div><strong>Due</strong> {day(inv.due_date)}</div>}
             {inv.booking_nos.length > 0 && <div><strong>Booking</strong> {inv.booking_nos.join(', ')}</div>}
             {inv.status === 'voided' && <div className="inv-void">VOID</div>}
+            {scanCode && (
+              <div className="inv-scan">
+                <Barcode value={scanCode} height={44} />
+                <div className="inv-scan-text">INV {scanCode}</div>
+                <div className="inv-scan-hint">Scan into Clover Orders search</div>
+              </div>
+            )}
           </div>
         </div>
 
