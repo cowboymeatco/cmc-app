@@ -1,6 +1,6 @@
 export const runtime = 'edge'
 import { NextRequest, NextResponse } from 'next/server'
-import { supabase } from '@/lib/supabase'
+import { supabaseAdmin as supabase } from '@/lib/supabaseAdmin'
 
 // The supply catalog the request list picks from. Par levels and on-hand counts
 // exist as columns but no screen writes them yet — counting stock is a habit

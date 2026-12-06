@@ -1,6 +1,6 @@
 export const runtime = 'edge'
 import { NextRequest, NextResponse } from 'next/server'
-import { supabase } from '@/lib/supabase'
+import { supabaseAdmin as supabase } from '@/lib/supabaseAdmin'
 import {
   FREQUENCIES, PRODUCTION_SIGNALS, PRIORITIES,
   type Frequency, type ProductionSignal, type InputType, type Priority,

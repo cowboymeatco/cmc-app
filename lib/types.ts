@@ -51,6 +51,8 @@ export interface AppointmentCustomer {
 
 export interface HarvestAppointment {
   id:               string
+  /** Short booking number (BK1001, ...), set by the database. Typed on a QuickBooks invoice it ties the invoice to this booking. */
+  booking_no?:      string
   created_at:       string
   harvest_date:     string          // ISO date string
   receive_date?:    string          // scheduled arrival; defaults to the day before harvest, editable

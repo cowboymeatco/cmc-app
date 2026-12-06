@@ -1,6 +1,6 @@
 export const runtime = 'edge'
 import { NextRequest, NextResponse } from 'next/server'
-import { supabase } from '@/lib/supabase'
+import { supabaseAdmin as supabase } from '@/lib/supabaseAdmin'
 
 // Supply requests: the crew flags what's low, somebody who orders things sees
 // it. No vendor integration — that's a much bigger scope and this is the part

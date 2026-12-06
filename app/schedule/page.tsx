@@ -5,6 +5,7 @@ import type { HarvestAppointment, AppointmentCustomer, Customer } from '@/lib/ty
 import { isoDate, addDaysISO, dayOfWeekISO } from '@/lib/dates'
 import { SPECIES_CLR, SPECIES_EMOJI, FRACTION } from '@/lib/cutSchedule'
 import BookedDollars from './BookedDollars'
+import BilledBadge, { useBilling, shopToday } from '@/app/components/BilledBadge'
 import QboPicker from './QboPicker'
 import MoveHeadPanel from './MoveHeadPanel'
 
@@ -704,6 +705,8 @@ function CalendarView({
   onBlock:     (date: string, reason: string) => void
   onUnblock:   (date: string) => void
 }) {
+  // Billed or not, for bookings on or before today (later ones can't be billed yet).
+  const billing = useBilling(dayAppts.filter(a => a.harvest_date <= shopToday()).map(a => a.id))
   const today    = isoDate()
   const firstDow = startOfMonth(year, month).getDay()
   const numDays  = daysInMonth(year, month)
@@ -960,6 +963,7 @@ function CalendarView({
                         <span style={{ fontWeight: 700, color: speciesColor(a.species), fontSize: '0.88rem' }}>{a.species}</span>
                         <span style={{ color: 'var(--cream)', fontSize: '0.88rem' }}> · {a.head_count} head</span>
                         {a.kill_only && <KillOnlyBadge />}
+                        <BilledBadge b={billing[a.id]} />
                       </div>
                       <div style={{ display: 'flex', gap: '0.35rem' }}>
                         <button onClick={() => onEdit(a)} style={smallBtn()}>✎</button>
@@ -977,6 +981,7 @@ function CalendarView({
                       <span style={{ fontSize: '0.68rem', padding: '0.12rem 0.45rem', borderRadius: '3px', background: 'rgba(0,0,0,0.3)', color: 'var(--cream)' }}>
                         {STATUS_LABELS[a.status] ?? a.status}
                       </span>
+                      {a.booking_no && <span title="Booking number. Type it on the QuickBooks invoice to tie the two together." style={{ fontSize: '0.68rem', color: 'var(--tan)', marginLeft: '0.5rem' }}>{a.booking_no}</span>}
                     </div>
                   </div>
                 ))}
@@ -1005,6 +1010,7 @@ function ListView({ filtered, onEdit, onDelete, onNew }: {
   onDelete: (id: string) => void
   onNew:    () => void
 }) {
+  const billing = useBilling(filtered.filter(a => a.harvest_date <= shopToday()).slice(0, 150).map(a => a.id))
   if (filtered.length === 0) return (
     <div style={{ textAlign: 'center', padding: '4rem', color: 'var(--tan)' }}>
       <p style={{ fontSize: '1.1rem', marginBottom: '1rem' }}>No appointments found.</p>
@@ -1032,7 +1038,7 @@ function ListView({ filtered, onEdit, onDelete, onNew }: {
                 <td style={td()}>{a.head_count}</td>
                 <td style={td()}>{a.source || '—'}{a.kill_only && <KillOnlyBadge />}</td>
                 <td style={td()}>{a.customers?.map(c=>`${c.customer_name}${c.portion!=='Whole'?` (${c.portion})`:''}`).join(', ') || '—'}</td>
-                <td style={td()}><span style={{ padding:'0.2rem 0.55rem', borderRadius:'3px', fontSize:'0.73rem', background:'rgba(0,0,0,0.3)', color:'var(--cream)' }}>{STATUS_LABELS[a.status]??a.status}</span></td>
+                <td style={td()}><span style={{ padding:'0.2rem 0.55rem', borderRadius:'3px', fontSize:'0.73rem', background:'rgba(0,0,0,0.3)', color:'var(--cream)' }}>{STATUS_LABELS[a.status]??a.status}</span><BilledBadge b={billing[a.id]} /></td>
                 <td style={td()}>{allReady ? <span style={{ color:'#6dbf6d' }}>✅ Ready</span> : someNeed ? <span style={{ color:'#f0c040' }}>⚠ Needed</span> : '—'}</td>
                 <td style={td()}>{daysOut(a.harvest_date)}</td>
                 <td style={{ ...td(), whiteSpace:'nowrap' }}>

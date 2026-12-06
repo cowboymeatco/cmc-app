@@ -1,6 +1,6 @@
 export const runtime = 'edge'
 import { NextRequest, NextResponse } from 'next/server'
-import { supabase } from '@/lib/supabase'
+import { supabaseAdmin as supabase } from '@/lib/supabaseAdmin'
 
 // GET /api/rolls?date=YYYY-MM-DD — appointments that were moved OFF this date
 // after their animals were already checked in. The worksheet needs them so the

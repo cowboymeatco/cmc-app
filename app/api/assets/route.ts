@@ -1,6 +1,6 @@
 export const runtime = 'nodejs'
 import { NextRequest, NextResponse } from 'next/server'
-import { supabase } from '@/lib/supabase'
+import { supabaseAdmin as supabase } from '@/lib/supabaseAdmin'
 import { qboFetch, qboConfigured } from '@/lib/qbo'
 import { coverage, type QboAccountBalance, type Asset } from '@/lib/assets'
 

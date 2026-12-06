@@ -1,6 +1,6 @@
 ﻿export const runtime = 'edge'
 import { NextRequest, NextResponse } from 'next/server'
-import { supabase } from '@/lib/supabase'
+import { supabaseAdmin as supabase } from '@/lib/supabaseAdmin'
 
 // GET /api/cold-storage?start=YYYY-MM-DD&end=YYYY-MM-DD
 export async function GET(req: NextRequest) {
