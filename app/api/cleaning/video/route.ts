@@ -1,6 +1,6 @@
 export const runtime = 'edge'
 import { NextRequest, NextResponse } from 'next/server'
-import { supabase } from '@/lib/supabase'
+import { supabaseAdmin as supabase } from '@/lib/supabaseAdmin'
 import { CLEANING_PHOTO_BUCKET, CLEANING_VIDEO_MAX_BYTES, CLEANING_VIDEO_TYPES } from '@/lib/cleaning'
 
 // POST /api/cleaning/video — hand back a one-shot upload URL for a clip.

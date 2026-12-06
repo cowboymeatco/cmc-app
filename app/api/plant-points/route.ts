@@ -1,6 +1,6 @@
 export const runtime = 'edge'
 import { NextRequest, NextResponse } from 'next/server'
-import { supabase } from '@/lib/supabase'
+import { supabaseAdmin as supabase } from '@/lib/supabaseAdmin'
 import { POINT_KINDS, type PointKind } from '@/lib/plantPoints'
 
 // GET    /api/plant-points?area=…   → fixed points, optionally for one room

@@ -1,6 +1,6 @@
 export const runtime = 'edge'
 import { NextRequest, NextResponse } from 'next/server'
-import { supabase } from '@/lib/supabase'
+import { supabaseAdmin as supabase } from '@/lib/supabaseAdmin'
 import { CLEANING_PHOTO_BUCKET } from '@/lib/cleaning'
 
 // POST /api/cleaning/photo — upload one photo

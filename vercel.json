@@ -44,6 +44,10 @@
     {
       "path": "/api/cron/invoice-ready",
       "schedule": "0 0 * * *"
+    },
+    {
+      "path": "/api/cron/qbo-invoice-sync",
+      "schedule": "*/30 * * * *"
     }
   ]
 }

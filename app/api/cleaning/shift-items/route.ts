@@ -1,6 +1,6 @@
 export const runtime = 'edge'
 import { NextRequest, NextResponse } from 'next/server'
-import { supabase } from '@/lib/supabase'
+import { supabaseAdmin as supabase } from '@/lib/supabaseAdmin'
 import type { ItemStatus } from '@/lib/cleaning'
 import { stampP1 } from '@/lib/cleaningShiftServer'
 

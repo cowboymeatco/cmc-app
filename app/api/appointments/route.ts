@@ -351,6 +351,10 @@ export async function PATCH(req: NextRequest) {
     if (prev && prev !== updates.harvest_date) rollFrom = prev
   }
 
+  // The booking number is set once by the database (BK1001, BK1002, ...) and
+  // printed on QuickBooks invoices; an edit never changes it.
+  delete updates.booking_no
+
   // An empty receive_date means "use the default" — coerce to null so the
   // trigger fills the day before harvest instead of erroring on ''.
   if ('receive_date' in updates && !updates.receive_date) updates.receive_date = null

@@ -199,6 +199,13 @@ export default function Dashboard() {
       when:  'Before buying meat — see what orders need',
       count: demand,
     },
+    {
+      href: '/invoices',  icon: '🧾', color: '#A6785A',
+      title: 'Invoices',
+      desc:  'Every QuickBooks invoice · Find · Print',
+      when:  'A customer asks for a copy or what they owe',
+      count: null,
+    },
   ]
 
   return (

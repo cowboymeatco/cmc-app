@@ -1,6 +1,6 @@
 export const runtime = 'edge'
 import { NextRequest, NextResponse } from 'next/server'
-import { supabase } from '@/lib/supabase'
+import { supabaseAdmin as supabase } from '@/lib/supabaseAdmin'
 import { PHASES, type Phase } from '@/lib/cleaning'
 
 // Procedure steps: how a machine comes apart, gets cleaned, and goes back
