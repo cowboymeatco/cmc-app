@@ -4,8 +4,9 @@ import { useEffect, useMemo, useState, useCallback } from 'react'
 import Link from 'next/link'
 import { isoDate } from '@/lib/dates'
 import { isRegisterOnlyPlu, pluMatchKey } from '@/lib/pluAliases'
+import SharesTab from './SharesTab'
 
-type Tab       = 'new' | 'open' | 'fulfilled'
+type Tab       = 'new' | 'open' | 'fulfilled' | 'shares'
 type Fulfillment = 'pickup' | 'delivery' | 'shipping'
 type FreshFrozen = 'fresh' | 'frozen'
 type OrderStatus = 'pending' | 'in_progress' | 'ready' | 'fulfilled'
@@ -1308,6 +1309,7 @@ export default function OrdersPage() {
     { id: 'new' as Tab,       label: '+ New Order' },
     { id: 'open' as Tab,      label: '📋 Open Orders' },
     { id: 'fulfilled' as Tab, label: '✓ Fulfilled' },
+    { id: 'shares' as Tab,    label: '🐄 Shares' },
   ]
 
   return (
@@ -1337,6 +1339,7 @@ export default function OrdersPage() {
         {tab === 'new'       && <NewOrderTab key={newKey} onSaved={() => { setNewKey(k => k + 1); setTab('open') }} pluList={pluList} />}
         {tab === 'open'      && <OrderListTab key={`open-${restockKey}`} fulfilled={false} pluList={pluList} focusOrderId={focusOrderId} />}
         {tab === 'fulfilled' && <OrderListTab key="fulfilled" fulfilled={true}  pluList={pluList} />}
+        {tab === 'shares'    && <SharesTab />}
       </main>
 
       <footer style={{ background: 'var(--dark)', borderTop: '1px solid rgba(166,120,90,0.2)', padding: '0.5rem 2rem', textAlign: 'center', fontSize: '0.72rem', color: C.lightBrown, flexShrink: 0 }}>
