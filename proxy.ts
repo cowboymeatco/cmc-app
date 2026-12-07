@@ -33,6 +33,10 @@ const OPEN_PREFIXES: string[] = [
 const OPEN_METHOD_PATHS: { method: string; path: string }[] = [
   { method: 'GET', path: '/api/availability' },
   { method: 'POST', path: '/api/appointments' },
+  // The "Buy a share" form on cowboymeats.com. Adds a name to the share list
+  // and reads nothing back; only answers cowboymeats.com (see the route).
+  { method: 'POST', path: '/api/shares/signup' },
+  { method: 'OPTIONS', path: '/api/shares/signup' },
 ]
 
 function isOpen(req: NextRequest): boolean {
