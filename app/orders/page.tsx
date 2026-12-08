@@ -626,6 +626,12 @@ function OrderDetail({ order, onUpdated, onDeleted, pluList }: { order: RetailOr
   const [deleting, setDeleting]   = useState(false)
   const [editingItem, setEditingItem] = useState<string | null>(null)
   const [filledVal, setFilledVal] = useState('')
+  // Per-line note (Charlie, 2026-12-08: "make it so we can edit comments on
+  // these retail orders" — on each item, right here, anyone at the desk).
+  const [noteItem, setNoteItem]     = useState<string | null>(null)
+  const [noteVal, setNoteVal]       = useState('')
+  const [noteSaving, setNoteSaving] = useState(false)
+  const [noteErr, setNoteErr]       = useState<string | null>(null)
   const need = addressNeed(order)
   const [addrDraft, setAddrDraft]   = useState('')
   const [addrSaving, setAddrSaving] = useState(false)
@@ -646,7 +652,7 @@ function OrderDetail({ order, onUpdated, onDeleted, pluList }: { order: RetailOr
   const [showAddItem, setShowAddItem]       = useState(false)
   const [addPluSearch, setAddPluSearch]     = useState('')
   const [addPluDropdown, setAddPluDropdown] = useState<PluItem[]>([])
-  const [addNewItem, setAddNewItem]         = useState({ plu_number: '', item_name: '', unit: 'LB', qty_ordered: '' })
+  const [addNewItem, setAddNewItem]         = useState({ plu_number: '', item_name: '', unit: 'LB', qty_ordered: '', notes: '' })
   const [addingSaving, setAddingSaving]     = useState(false)
 
   function searchAddPlu(q: string) {
@@ -676,11 +682,12 @@ function OrderDetail({ order, onUpdated, onDeleted, pluList }: { order: RetailOr
         item_name:   addNewItem.item_name,
         unit:        addNewItem.unit,
         qty_ordered: parseFloat(addNewItem.qty_ordered) || 0,
+        notes:       addNewItem.notes.trim(),
       }),
     })
     const created = await res.json()
     onUpdated({ ...order, retail_order_items: [...order.retail_order_items, created] })
-    setAddNewItem({ plu_number: '', item_name: '', unit: 'LB', qty_ordered: '' })
+    setAddNewItem({ plu_number: '', item_name: '', unit: 'LB', qty_ordered: '', notes: '' })
     setAddPluSearch('')
     setAddingSaving(false)
     setShowAddItem(false)
@@ -735,6 +742,41 @@ function OrderDetail({ order, onUpdated, onDeleted, pluList }: { order: RetailOr
     onUpdated({ ...order, retail_order_items: updatedItems })
     setEditingItem(null)
     setFilledVal('')
+  }
+
+  function startNote(item: OrderItem) {
+    setNoteItem(item.id)
+    setNoteVal(item.notes ?? '')
+    setNoteErr(null)
+  }
+
+  function cancelNote() {
+    setNoteItem(null)
+    setNoteVal('')
+    setNoteErr(null)
+  }
+
+  async function saveNote(itemId: string) {
+    const notes = noteVal.trim()
+    const current = order.retail_order_items.find(i => i.id === itemId)
+    if (current && (current.notes ?? '') === notes) { cancelNote(); return }
+    setNoteSaving(true)
+    setNoteErr(null)
+    const res = await fetch('/api/orders/items', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: itemId, notes }),
+    })
+    setNoteSaving(false)
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}))
+      setNoteErr(body.error ?? 'Could not save the note. Try again.')
+      return
+    }
+    const updatedItem = await res.json()
+    const updatedItems = order.retail_order_items.map(i => i.id === itemId ? { ...i, ...updatedItem } : i)
+    onUpdated({ ...order, retail_order_items: updatedItems })
+    cancelNote()
   }
 
   const fulfillmentLabel: Record<Fulfillment, string> = {
@@ -947,6 +989,16 @@ function OrderDetail({ order, onUpdated, onDeleted, pluList }: { order: RetailOr
                 {addingSaving ? '…' : 'Save'}
               </button>
             </div>
+            <div style={{ marginTop: '0.5rem' }}>
+              <label style={LABEL}>Note (optional)</label>
+              <input
+                style={INPUT}
+                value={addNewItem.notes}
+                onChange={e => setAddNewItem(p => ({ ...p, notes: e.target.value }))}
+                onKeyDown={e => { if (e.key === 'Enter') saveAddItem() }}
+                placeholder="Thickness, packaging, anything the cutter should know…"
+              />
+            </div>
           </div>
         )}
 
@@ -1003,6 +1055,13 @@ function OrderDetail({ order, onUpdated, onDeleted, pluList }: { order: RetailOr
                         {filledQty(item).toFixed(item.unit === 'LB' ? 1 : 0)} filled{item.scanned_qty != null ? ' · scanned' : ''}
                       </button>
                     )}
+                    {!item.notes && noteItem !== item.id && (
+                      <button
+                        onClick={() => startNote(item)}
+                        title="Add a note to this item"
+                        style={{ background: 'none', border: '1px dashed rgba(166,120,90,0.35)', borderRadius: 3, color: C.lightBrown, fontSize: '0.72rem', fontWeight: 600, cursor: 'pointer', padding: '0.2rem 0.5rem', whiteSpace: 'nowrap' }}
+                      >+ Note</button>
+                    )}
                     <button
                       onClick={() => deleteItem(item.id)}
                       title="Remove item"
@@ -1017,6 +1076,34 @@ function OrderDetail({ order, onUpdated, onDeleted, pluList }: { order: RetailOr
                     <div style={{ height: '100%', width: `${itemPct}%`, borderRadius: 99, background: done ? C.green : C.tan, transition: 'width 0.3s' }} />
                   </div>
                 )}
+                {noteItem === item.id ? (
+                  <div style={{ marginTop: '0.5rem' }}>
+                    <textarea
+                      style={{ ...INPUT, height: 56, resize: 'vertical', fontSize: '0.82rem' }}
+                      value={noteVal}
+                      autoFocus
+                      onChange={e => setNoteVal(e.target.value)}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); saveNote(item.id) }
+                        if (e.key === 'Escape') cancelNote()
+                      }}
+                      placeholder="Note for this item (Enter to save, Shift+Enter for a new line)"
+                    />
+                    <div style={{ display: 'flex', gap: '0.35rem', marginTop: '0.35rem', alignItems: 'center' }}>
+                      <button style={BTN(C.green)} onClick={() => saveNote(item.id)} disabled={noteSaving}>{noteSaving ? '…' : 'Save note'}</button>
+                      <button style={{ ...BTN('transparent', C.lightBrown), border: '1px solid rgba(166,120,90,0.3)' }} onClick={cancelNote} disabled={noteSaving}>Cancel</button>
+                      {noteErr && <span style={{ color: C.red, fontSize: '0.75rem' }}>{noteErr}</span>}
+                    </div>
+                  </div>
+                ) : item.notes ? (
+                  <div
+                    onClick={() => startNote(item)}
+                    title="Click to edit this note"
+                    style={{ marginTop: '0.45rem', fontSize: '0.8rem', color: C.tan, fontStyle: 'italic', cursor: 'pointer', whiteSpace: 'pre-wrap', borderLeft: '2px solid rgba(166,120,90,0.35)', paddingLeft: '0.5rem' }}
+                  >
+                    {item.notes} <span style={{ fontStyle: 'normal', fontSize: '0.7rem', color: C.lightBrown, marginLeft: '0.3rem' }}>✎ edit</span>
+                  </div>
+                ) : null}
               </div>
             )
           })}
