@@ -53,3 +53,10 @@ while the kiosk does the on-site send. Requires the app deployed + `watch.bat` r
    and/or the app "Push to scales" button (agent polls the app for a pending push).
 
 `hobart.mjs` mirrors `cmc-app/lib/hobart.ts` — keep the two in sync.
+
+## Label format copy (My Green Earth, Dec 2026)
+`label-read.bat` (= `node label-copy.mjs read [ip]`) is **read only**: it backs up
+every label format, graphic and PLU off the scales into `backup-scales-<date>-<time>\`
+with a `summary.txt`. It needs `read-plus.js` in the same folder. Step 2 (build the
+new format from 415 with the new graphic and send it) is added after that read is
+reviewed. Neither touches the watcher, the app or the database.
