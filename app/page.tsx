@@ -45,6 +45,7 @@ export default function Dashboard() {
   const [cleaning,   setCleaning]   = useState<number | null>(null)
   const [kanban,     setKanban]     = useState<number | null>(null)
   const [demand,     setDemand]     = useState<number | null>(null)
+  const [texts,      setTexts]      = useState<number | null>(null)
 
   // Red bubble: cutting instructions submitted since the last time the
   // Cutting Instructions page was opened on this device. First visit just
@@ -73,7 +74,8 @@ export default function Dashboard() {
       fetch('/api/cleaning/shift?peek=1').then(r => r.json()),
       fetch('/api/kanban?count=1').then(r => r.json()),
       fetch('/api/demand?count=1').then(r => r.json()),
-    ]).then(([apptRes, procRes, delivRes, ordersRes, vaRes, cleanRes, kanbanRes, demandRes]) => {
+      fetch('/api/texts?view=drafts').then(r => r.json()),
+    ]).then(([apptRes, procRes, delivRes, ordersRes, vaRes, cleanRes, kanbanRes, demandRes, textsRes]) => {
       const appts  = apptRes.status    === 'fulfilled' && Array.isArray(apptRes.value)    ? apptRes.value    : []
       const procs  = procRes.status    === 'fulfilled' && Array.isArray(procRes.value)    ? procRes.value    : []
       const deliv  = delivRes.status   === 'fulfilled' && Array.isArray(delivRes.value)   ? delivRes.value   : []
@@ -105,6 +107,8 @@ export default function Dashboard() {
       setKanban(kanbanRes.status === 'fulfilled' && typeof kanbanRes.value?.count === 'number' ? kanbanRes.value.count : null)
       // Items the open orders are short that neither the freezer nor our own animals cover.
       setDemand(demandRes.status === 'fulfilled' && typeof demandRes.value?.count === 'number' ? demandRes.value.count : null)
+      // Customer texts drafted and waiting on the desk's yes.
+      setTexts(textsRes.status === 'fulfilled' && typeof textsRes.value?.drafts === 'number' ? textsRes.value.drafts : null)
 
       // Null until a shift exists for the night, so the tile shows nothing
       // rather than a misleading zero on a day nobody has started cleaning.
@@ -205,6 +209,13 @@ export default function Dashboard() {
       desc:  'Every QuickBooks invoice · Find · Print',
       when:  'A customer asks for a copy or what they owe',
       count: null,
+    },
+    {
+      href: '/texts',     icon: '💬', color: '#2E7D9A',
+      title: 'Customer Texts',
+      desc:  'Ready · Picked up · Paid · Approve and send',
+      when:  'A few times a day: check the drafts and send',
+      count: texts,
     },
   ]
 
