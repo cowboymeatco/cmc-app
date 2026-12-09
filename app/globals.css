@@ -103,7 +103,9 @@ select option:disabled { color: var(--light-brown); }
 }
 
 /* ── Left-hand menu (app/components/AppShell.tsx) ────────────────────── */
-.cmc-shell { --sidebar-w: 0px; flex: 1; display: flex; flex-direction: column; }
+/* --sidebar-w: room the menu takes on the left; --topbar-h: height of the
+   Menu bar on top when the menu is folded (full-height screens subtract it). */
+.cmc-shell { --sidebar-w: 0px; --topbar-h: 48px; flex: 1; display: flex; flex-direction: column; }
 .cmc-main  { flex: 1; display: flex; flex-direction: column; min-width: 0; }
 
 .cmc-sidebar {
@@ -188,7 +190,7 @@ select option:disabled { color: var(--light-brown); }
 .wide-only { display: none; }
 
 @media (min-width: 1024px) {
-  html:not(.cmc-nav-collapsed) .cmc-shell   { --sidebar-w: 232px; }
+  html:not(.cmc-nav-collapsed) .cmc-shell   { --sidebar-w: 232px; --topbar-h: 0px; }
   html:not(.cmc-nav-collapsed) .cmc-main    { margin-left: 232px; }
   html:not(.cmc-nav-collapsed) .cmc-sidebar { display: flex; }
   html:not(.cmc-nav-collapsed) .cmc-topbar  { display: none; }
@@ -198,5 +200,5 @@ select option:disabled { color: var(--light-brown); }
 @media print {
   .cmc-sidebar, .cmc-topbar, .cmc-drawer { display: none !important; }
   .cmc-main { margin-left: 0 !important; }
-  .cmc-shell { --sidebar-w: 0px !important; }
+  .cmc-shell { --sidebar-w: 0px !important; --topbar-h: 0px !important; }
 }

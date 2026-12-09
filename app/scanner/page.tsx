@@ -3712,7 +3712,7 @@ export default function ScannerPage() {
   // SCANNER SCREEN
   // ══════════════════════════════════════════════════════════════════════════════
   return (
-    <div style={{ height: '100dvh', background: C.dark, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+    <div style={{ height: 'calc(100dvh - var(--topbar-h, 0px))', background: C.dark, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
 
       {/* ── Header ── */}
       <div style={{

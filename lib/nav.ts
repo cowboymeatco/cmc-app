@@ -50,6 +50,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { href: '/receiving',    label: 'Receiving',           icon: '📦', badge: 'receiving' },
       { href: '/harvest',      label: 'Harvest',             icon: '🐄', badge: 'harvest' },
       { href: '/processing',   label: 'Processing',          icon: '🔪', badge: 'processing' },
+      { href: '/scanner',      label: 'Processing Scanner',  icon: '📟' },
       { href: '/cut-schedule', label: 'Cut Schedule',        icon: '📝' },
       { href: '/value-add',    label: 'Value Add',           icon: '🔥', badge: 'valueAdd' },
       { href: '/cooks',        label: 'Cook Tagging',        icon: '🌡️' },
@@ -106,7 +107,6 @@ export const NAV_GROUPS: NavGroup[] = [
 // public pages customers and inspectors see, sign-in, and print layouts.
 // A prefix covers everything under it.
 const FULL_SCREEN_PREFIXES: string[] = [
-  '/scanner',                  // processing scanner on the floor
   '/timekeeping',              // time clock kiosk on the wall
   '/scale-callup',             // scale call-up beside the wedge
   '/staff-login',              // staff sign-in
