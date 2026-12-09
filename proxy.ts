@@ -26,7 +26,13 @@ const OPEN_PREFIXES: string[] = [
   '/handbook',           // employee handbook; own HR session
   '/api/handbook/',      // HR session header, manage routes use requireExec
   '/api/scale-callup/device', // Pico wedge on the scale; Bearer device token
+  '/api/sms/',           // Zapier reporting sends / STOP replies; per-text HMAC or x-cmc-secret, fails closed
 ]
+
+// Always need the staff sign-in, whatever STAFF_GATE_MODE says: the texts desk
+// sends messages to customers in the shop's name.
+const ALWAYS_STAFF_PREFIXES: string[] = ['/texts', '/api/texts/']
+
 
 // Public only for one method: the booking page reads open days and creates a
 // booking. Reading or changing bookings stays staff only.
@@ -51,8 +57,14 @@ function isOpen(req: NextRequest): boolean {
   return OPEN_METHOD_PATHS.some(o => o.method === req.method && p === o.path)
 }
 
+function alwaysStaff(p: string): boolean {
+  return ALWAYS_STAFF_PREFIXES.some(prefix => prefix.endsWith('/')
+    ? p.startsWith(prefix) || p === prefix.slice(0, -1)
+    : p === prefix || p.startsWith(prefix + '/'))
+}
+
 export async function proxy(req: NextRequest) {
-  const mode = staffGateMode()
+  const mode = alwaysStaff(req.nextUrl.pathname) ? 'enforce' : staffGateMode()
   if (mode === 'off' || isOpen(req)) return NextResponse.next()
   if (await verifyStaffToken(req.cookies.get(STAFF_COOKIE)?.value)) return NextResponse.next()
 
