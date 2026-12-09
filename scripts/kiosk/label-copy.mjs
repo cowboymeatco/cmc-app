@@ -22,9 +22,23 @@
 // "natural". That folder is the backup for step 2 and what step 2 is built
 // against, because the graphic record's layout has not been seen yet.
 //
-// STEP 2 (build + send) is deliberately not in this file yet.
+// STEP 2 (send), one scale at a time:
+//   node label-copy.mjs send 192.168.1.190
+// Sends exactly two files that sit next to this script, built off-kiosk from
+// the Dec 9 backup and checked by SHA-256 before anything goes out:
+//   graphic-mge-nc.ht  one RT9W record: "MY GREEN EARTH LOGO NC 440x221.png",
+//                      the no-claims art at the same 440x221 size as 415's logo
+//   label-425.ht       one RT9C record: a byte copy of 415 with only its number
+//                      (425), internal name (LT_425) and logo name changed.
+//                      415's barcode field (x7 y804 250x80) is kept as is.
+// Before sending it reads the scale's labels and stops if 425 is already there
+// with different content. After sending it reads labels + graphics back into
+// verify-<ip>-<time>\ and checks 425 and the new graphic arrived and 415 is
+// unchanged. No PLU is changed, so nothing prints on 425 until a PLU points
+// at it. Rollback: 425 can stay unused, or be deleted by hand in HCT.
 // ─────────────────────────────────────────────────────────────────────────────
 import { readFileSync, writeFileSync, mkdirSync, existsSync, statSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { dirname, join, isAbsolute } from 'node:path'
@@ -40,6 +54,11 @@ const COMMONS_CLI = here(cfg.commonsCli)
 const JAVA = `${HCT_DIR}\\jre\\bin\\java.exe`
 
 const SOURCE_FORMAT = '415'
+const SEND_FILES = [
+  { file: 'graphic-mge-nc.ht', sha256: '9bc708a4d5b738efa0d8bf818c4bd5fb172e1d2f7d2bfb42cde64fb13b411464' },
+  { file: 'label-425.ht', sha256: '3cea9d34de90ffc9b637b38c256026c55ea74bf6b49f40e9bebd83205d0764e9' },
+]
+const NEW_GRAPHIC = 'MY GREEN EARTH LOGO NC 440x221.png'
 const TARGET_RANGE = [420, 440]
 const RS = '\x1e'
 const US = '\x1f'
@@ -109,15 +128,85 @@ function formatNumber(rec) {
 }
 const mentions = (rec, re) => rec.fields.some(([k, v]) => re.test(k) || re.test(v))
 
+const stampNow = (d = new Date()) => `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}-${String(d.getHours()).padStart(2, '0')}${String(d.getMinutes()).padStart(2, '0')}`
+const fieldOf = (rec, key) => (rec.fields.find(([k]) => k === key) || [])[1]
+const labelByNumber = (recs, n) => recs.find((r) => r.type === 'RT9C' && fieldOf(r, 'ri') === String(n))
+
+async function hctSend(ip, htPath) {
+  const cp = `${HCT_DIR}\\HCT.exe;${HCT_DIR}\\lib\\*;${COMMONS_CLI}`
+  const out = await run(JAVA, ['-cp', cp, 'com.hobart.hct.MainFrm', '-a', 'SEND_HOBART_FILE', '-i', ip, '-f', htPath], 120000)
+  const m = out.match(/(\d+)\s+records were sent successfully/i)
+  return { ok: !!m, records: m ? Number(m[1]) : 0, raw: out }
+}
+
+async function sendStep(ip) {
+  if (!ip || !cfg.scales.includes(ip)) {
+    console.log(`Give one scale: ${cfg.scales.join(', ')}`)
+    process.exit(1)
+  }
+  for (const f of SEND_FILES) {
+    const p = join(HERE, f.file)
+    if (!existsSync(p)) { console.log(`STOPPED: ${f.file} is missing from this folder. Nothing was sent.`); process.exit(1) }
+    const h = createHash('sha256').update(readFileSync(p)).digest('hex')
+    if (h !== f.sha256) { console.log(`STOPPED: ${f.file} is not the file Claude built (checksum differs). Nothing was sent.`); process.exit(1) }
+  }
+  if (!(await checkPort(ip))) { console.log(`STOPPED: ${ip} is asleep or off. Wake it and run again. Nothing was sent.`); process.exit(1) }
+
+  const dir = join(HERE, `verify-${ip.split('.').pop()}-${stampNow()}`)
+  mkdirSync(dir, { recursive: true })
+  const lines = []
+  const log = (s = '') => { console.log(s); lines.push(s) }
+  const save = () => writeFileSync(join(dir, 'result.txt'), lines.join('\r\n'))
+  const ours = parseFile(join(HERE, 'label-425.ht'))[0]
+
+  log(`=== ${ip}: send My Green Earth format 425 ===`)
+  log('Reading labels first...')
+  log(await hctRead('READ_ALL_LABELS', ip, join(dir, 'labels_before.ht')))
+  const before = parseFile(join(dir, 'labels_before.ht'))
+  const src = labelByNumber(before, 415)
+  if (!before.length || !src) { log('STOPPED: could not read the labels or 415 is missing. Nothing was sent.'); save(); process.exit(1) }
+  const existing = labelByNumber(before, 425)
+  if (existing && fieldOf(existing, 'rs') !== fieldOf(ours, 'rs')) {
+    log('STOPPED: this scale already has a different format 425. Nothing was sent. Send this folder to Claude.'); save(); process.exit(1)
+  }
+
+  for (const f of SEND_FILES) {
+    log(`Sending ${f.file}...`)
+    const r = await hctSend(ip, join(HERE, f.file))
+    log(r.raw)
+    if (!r.ok) { log(`STOPPED: ${f.file} did not report success. Send this folder to Claude.`); save(); process.exit(1) }
+  }
+
+  log('Reading back to check...')
+  log(await hctRead('READ_ALL_LABELS', ip, join(dir, 'labels_after.ht')))
+  log(await hctRead('READ_ALL_GRAPHICS', ip, join(dir, 'graphics_after.ht')))
+  const after = parseFile(join(dir, 'labels_after.ht'))
+  const gAfter = parseFile(join(dir, 'graphics_after.ht'))
+  const got425 = labelByNumber(after, 425)
+  const same415 = labelByNumber(after, 415)
+  const checks = [
+    ['format 425 is on the scale', !!got425 && fieldOf(got425, 'rs') === fieldOf(ours, 'rs')],
+    ['format 415 is unchanged', !!same415 && fieldOf(same415, 'rs') === fieldOf(src, 'rs')],
+    ['new graphic is on the scale', gAfter.some((g) => fieldOf(g, 'FN') === NEW_GRAPHIC)],
+    ['label count went up by at most one', after.length <= before.length + 1 && after.length >= before.length],
+  ]
+  for (const [what, ok] of checks) log(`  ${ok ? 'OK  ' : 'FAIL'}  ${what}`)
+  const allOk = checks.every(([, ok]) => ok)
+  log(allOk ? `\nDONE on ${ip}. No item prints on 425 yet. Do the test print next.` : `\nSomething did not check out on ${ip}. Send this folder to Claude.`)
+  save()
+  console.log(`\nSaved to ${dir}`)
+}
+
 async function main() {
   const [cmd, onlyIp] = process.argv.slice(2)
+  if (cmd === 'send') return sendStep(onlyIp)
   if (cmd !== 'read') {
-    console.log('usage: node label-copy.mjs read [ip]      (step 2 is not built yet)')
+    console.log('usage: node label-copy.mjs read [ip]   |   node label-copy.mjs send <ip>')
     process.exit(1)
   }
   const scales = onlyIp ? [onlyIp] : cfg.scales
   const d = new Date()
-  const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}-${String(d.getHours()).padStart(2, '0')}${String(d.getMinutes()).padStart(2, '0')}`
+  const stamp = stampNow(d)
   const dir = join(HERE, `backup-scales-${stamp}`)
   mkdirSync(dir, { recursive: true })
   const lines = [`Cowboy Meats label read · ${d.toLocaleString()} · READ ONLY, nothing sent to any scale`, '']

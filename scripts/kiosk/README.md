@@ -60,3 +60,13 @@ every label format, graphic and PLU off the scales into `backup-scales-<date>-<t
 with a `summary.txt`. It needs `read-plus.js` in the same folder. Step 2 (build the
 new format from 415 with the new graphic and send it) is added after that read is
 reviewed. Neither touches the watcher, the app or the database.
+
+### Step 2: send My Green Earth format 425 (Dec 2026)
+
+`label-send.bat` asks for one scale (190, 191 or 192) and runs
+`node label-copy.mjs send 192.168.1.<n>`. It sends `graphic-mge-nc.ht` (the
+no-claims My Green Earth art, 440x221) and `label-425.ht` (a byte copy of 415
+with only its number, name and logo changed; barcode kept), each checked by
+SHA-256 first. It reads labels before and after into `verify-<n>-<time>\` and
+checks 425 and the graphic arrived and 415 is unchanged. No PLU changes.
+Built from the 2026-12-09 backup; run it outside packing, on .190 first.
