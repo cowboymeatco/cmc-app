@@ -1,6 +1,5 @@
 'use client'
 import { useEffect, useState } from 'react'
-import Link from 'next/link'
 import { FEEDBACK_TYPES, feedbackSpec, type FeedbackType } from '@/lib/feedbackTypes'
 
 const C = {
@@ -132,7 +131,6 @@ export default function FeedbackPage() {
       <div style={{ maxWidth: 720, margin: '0 auto' }}>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 16, marginBottom: 24 }}>
-          <Link href="/" style={{ color: C.tan, fontSize: 13, textDecoration: 'none' }}>← Dashboard</Link>
           <h1 style={{ color: C.cream, fontSize: 22, fontWeight: 700, margin: 0, flex: 1 }}>Crew Feedback</h1>
           <span style={{ color: C.tan, fontSize: 13 }}>
             {newCount} new · {items.length - newCount} resolved

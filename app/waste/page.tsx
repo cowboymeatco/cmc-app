@@ -1,6 +1,5 @@
 'use client'
 import { useEffect, useState, useCallback, useMemo } from 'react'
-import Link from 'next/link'
 import { isoDate, addDaysISO, dateLabel } from '@/lib/dates'
 import {
   summarize, summarizeCutting, netOf, sumWeights, lbsFmt, pctFmt, dollars,
@@ -521,7 +520,6 @@ function Shell({ children }: { children: React.ReactNode }) {
         padding: '12px 16px', display: 'flex', alignItems: 'center', gap: 12,
         position: 'sticky', top: 0, zIndex: 50,
       }}>
-        <Link href="/" style={{ color: C.tan, fontSize: 26, textDecoration: 'none', lineHeight: 1, padding: '4px 8px 8px 0' }}>‹</Link>
         <h1 style={{ color: C.cream, fontSize: 18, fontWeight: 700, margin: 0 }}>Waste Hauling</h1>
         <span style={{ color: C.lightBrown, fontSize: 13, marginLeft: 'auto' }}>pounds in, pounds out</span>
       </header>

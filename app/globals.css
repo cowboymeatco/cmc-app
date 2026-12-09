@@ -101,3 +101,102 @@ select option:disabled { color: var(--light-brown); }
   /* Show print-only title */
   [data-print-title] { display: block !important; }
 }
+
+/* ── Left-hand menu (app/components/AppShell.tsx) ────────────────────── */
+.cmc-shell { --sidebar-w: 0px; flex: 1; display: flex; flex-direction: column; }
+.cmc-main  { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+
+.cmc-sidebar {
+  display: none;
+  position: fixed; top: 0; bottom: 0; left: 0; width: 232px; z-index: 40;
+  flex-direction: column;
+  background: var(--dark);
+  border-right: 1px solid rgba(166,120,90,0.25);
+}
+
+.cmc-topbar {
+  display: flex; align-items: center; gap: 0.75rem;
+  height: 48px; padding: 0 0.75rem; flex-shrink: 0;
+  background: var(--dark); border-bottom: 1px solid rgba(166,120,90,0.25);
+}
+.cmc-menu-btn {
+  display: inline-flex; align-items: center; gap: 0.45rem;
+  min-height: 36px; padding: 0 0.8rem; border-radius: 4px; cursor: pointer;
+  background: rgba(166,120,90,0.12); border: 1px solid rgba(166,120,90,0.35);
+  color: var(--cream); font-size: 0.85rem; font-weight: 600;
+}
+.cmc-brand-sm {
+  color: var(--tan); text-decoration: none; font-family: Georgia, serif;
+  font-size: 0.85rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;
+}
+
+.cmc-drawer { position: fixed; inset: 0; z-index: 1100; background: rgba(0,0,0,0.55); }
+.cmc-drawer-panel {
+  position: absolute; top: 0; bottom: 0; left: 0; width: min(300px, 86vw);
+  display: flex; flex-direction: column;
+  background: var(--dark); border-right: 1px solid rgba(166,120,90,0.3);
+  box-shadow: 4px 0 24px rgba(0,0,0,0.5);
+}
+
+.cmc-menu-head {
+  display: flex; align-items: center; gap: 0.5rem; flex-shrink: 0;
+  padding: 0.85rem 0.75rem 0.75rem 1rem; border-bottom: 1px solid rgba(166,120,90,0.2);
+}
+.cmc-brand { flex: 1; display: flex; flex-direction: column; text-decoration: none; border-radius: 4px; }
+.cmc-brand-name {
+  font-family: Georgia, serif; font-size: 0.95rem; font-weight: 700; color: var(--cream);
+  letter-spacing: 0.08em; text-transform: uppercase;
+}
+.cmc-brand-sub { font-size: 0.68rem; color: var(--light-brown); letter-spacing: 0.15em; text-transform: uppercase; }
+.cmc-brand.is-active .cmc-brand-sub { color: var(--tan); font-weight: 700; }
+.cmc-hide-btn {
+  min-width: 34px; min-height: 34px; padding: 0 0.5rem; border-radius: 4px; cursor: pointer;
+  background: transparent; border: 1px solid rgba(166,120,90,0.3); color: var(--tan); font-size: 0.85rem;
+}
+
+.cmc-menu-scroll { flex: 1; overflow-y: auto; padding: 0.35rem 0 1rem; }
+.cmc-group { padding-top: 0.6rem; }
+.cmc-group-label {
+  padding: 0.25rem 1rem 0.3rem; font-size: 0.66rem; font-weight: 700;
+  color: var(--light-brown); letter-spacing: 0.14em; text-transform: uppercase;
+}
+.cmc-link {
+  display: flex; align-items: center; gap: 0.6rem;
+  min-height: 36px; padding: 0.3rem 0.75rem 0.3rem 0.85rem; margin: 0 0.4rem;
+  border-radius: 4px; border-left: 3px solid transparent;
+  color: var(--off-white); text-decoration: none; font-size: 0.86rem;
+}
+.cmc-link:hover { background: rgba(166,120,90,0.1); }
+.cmc-link.is-active { background: rgba(166,120,90,0.2); border-left-color: var(--tan); color: var(--cream); font-weight: 600; }
+.cmc-link-icon { width: 1.3rem; text-align: center; flex-shrink: 0; }
+.cmc-link-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cmc-count {
+  flex-shrink: 0; min-width: 1.5rem; padding: 1px 7px; border-radius: 99px; text-align: center;
+  background: rgba(201,168,130,0.16); border: 1px solid rgba(201,168,130,0.4);
+  color: var(--tan); font-size: 0.7rem; font-weight: 700;
+}
+.cmc-new {
+  flex-shrink: 0; min-width: 1.1rem; padding: 1px 6px; border-radius: 99px; text-align: center;
+  background: #E53E3E; color: #fff; font-size: 0.66rem; font-weight: 800;
+}
+.cmc-exec-link {
+  flex-shrink: 0; display: block; padding: 0.7rem 1rem;
+  border-top: 1px solid rgba(166,120,90,0.2);
+  color: var(--light-brown); text-decoration: none; font-size: 0.78rem;
+}
+.cmc-exec-link:hover { color: var(--tan); }
+.wide-only { display: none; }
+
+@media (min-width: 1024px) {
+  html:not(.cmc-nav-collapsed) .cmc-shell   { --sidebar-w: 232px; }
+  html:not(.cmc-nav-collapsed) .cmc-main    { margin-left: 232px; }
+  html:not(.cmc-nav-collapsed) .cmc-sidebar { display: flex; }
+  html:not(.cmc-nav-collapsed) .cmc-topbar  { display: none; }
+  .wide-only { display: inline-block; }
+}
+
+@media print {
+  .cmc-sidebar, .cmc-topbar, .cmc-drawer { display: none !important; }
+  .cmc-main { margin-left: 0 !important; }
+  .cmc-shell { --sidebar-w: 0px !important; }
+}

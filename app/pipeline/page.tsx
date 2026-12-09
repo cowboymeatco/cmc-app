@@ -198,8 +198,6 @@ export default function PipelinePage() {
   return (
     <div style={{ minHeight: '100vh', background: C.darkBrown }}>
       <header style={{ background: C.dark, borderBottom: '1px solid rgba(166,120,90,0.3)', padding: '0 2rem', height: 72, display: 'flex', alignItems: 'center', gap: '1rem' }}>
-        <Link href="/" style={{ color: C.lightBrown, textDecoration: 'none', fontSize: '0.82rem' }}>← Dashboard</Link>
-        <span style={{ color: 'rgba(166,120,90,0.3)' }}>|</span>
         <div>
           <h1 style={{ fontFamily: 'Georgia, serif', fontSize: '1.1rem', fontWeight: 700, color: C.cream, textTransform: 'uppercase', letterSpacing: '0.08em', margin: 0 }}>In the Building</h1>
           <p style={{ fontSize: '0.68rem', color: C.lightBrown, letterSpacing: '0.15em', textTransform: 'uppercase', margin: 0 }}>Money tied up · work left to free it</p>

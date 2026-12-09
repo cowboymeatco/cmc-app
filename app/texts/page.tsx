@@ -1,6 +1,5 @@
 'use client'
 import { useCallback, useEffect, useState } from 'react'
-import Link from 'next/link'
 
 // The texts desk. The app drafts a status text for each event (ready for
 // release, picked up, producer's last share out, paid, retail order ready);
@@ -99,7 +98,6 @@ export default function TextsPage() {
   return (
     <div style={{ minHeight: '100vh', background: C.darkBrown, color: C.cream }}>
       <header style={{ background: C.dark, borderBottom: `1px solid ${C.medBrown}`, padding: '0 1.5rem', height: 64, display: 'flex', alignItems: 'center', gap: 16 }}>
-        <Link href="/" style={{ color: C.tan, textDecoration: 'none', fontSize: 14 }}>← Home</Link>
         <h1 style={{ fontFamily: 'Georgia, serif', fontSize: '1.15rem', margin: 0, letterSpacing: '0.06em', textTransform: 'uppercase' }}>Customer Texts</h1>
         <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
           <span style={{ color: C.tan }}>Your name</span>

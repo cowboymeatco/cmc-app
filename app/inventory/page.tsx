@@ -1,6 +1,5 @@
 'use client'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import Link from 'next/link'
 import { isoDate } from '@/lib/dates'
 import { drainScans } from '@/lib/hobartBarcode'
 import {
@@ -327,7 +326,6 @@ export default function InventoryCountPage() {
 
         <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
           <h1 style={{ margin: 0, fontSize: 26, fontWeight: 700, letterSpacing: '-0.02em' }}>Inventory Count</h1>
-          <Link href="/" style={{ color: C.muted, fontSize: 14, textDecoration: 'none' }}>&larr; Home</Link>
         </div>
 
         {!active && (

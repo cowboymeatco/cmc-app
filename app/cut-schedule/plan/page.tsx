@@ -482,7 +482,7 @@ export default function CutPlanPage() {
       {/* Sticky save bar */}
       {entries.length > 0 && (
         <div style={{
-          position: 'fixed', left: 0, right: 0, bottom: 0, zIndex: 30,
+          position: 'fixed', left: 'var(--sidebar-w, 0px)', right: 0, bottom: 0, zIndex: 30,
           background: C.dark, borderTop: '1px solid rgba(166,120,90,0.35)',
           padding: '0.65rem 1rem calc(0.65rem + env(safe-area-inset-bottom))',
         }}>

@@ -376,8 +376,6 @@ Only do this if the invoice was deleted on purpose or re-done under a new number
   return (
     <div style={{ minHeight: '100vh', background: 'var(--dark-brown)', display: 'flex', flexDirection: 'column' }}>
       <header style={{ background: 'var(--dark)', borderBottom: '1px solid rgba(166,120,90,0.3)', padding: '0 2rem', height: 64, display: 'flex', alignItems: 'center', gap: '1rem', flexShrink: 0 }}>
-        <Link href="/" style={{ color: C.lightBrown, textDecoration: 'none', fontSize: '0.82rem' }}>← Dashboard</Link>
-        <span style={{ color: 'rgba(166,120,90,0.4)' }}>|</span>
         <h1 style={{ fontFamily: 'Georgia, serif', fontSize: '1.1rem', fontWeight: 700, color: C.cream, letterSpacing: '0.08em', textTransform: 'uppercase', margin: 0 }}>Billing</h1>
         <Link href="/price-book" style={{ marginLeft: 'auto', color: C.tan, textDecoration: 'none', fontSize: '0.82rem' }}>Price list →</Link>
       </header>

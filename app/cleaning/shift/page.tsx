@@ -598,7 +598,7 @@ export default function ShiftPage() {
       {/* ── Hard stop ──────────────────────────────────────────────────── */}
       {over && (
         <div style={{
-          position: 'fixed', left: 0, right: 0, bottom: 0, zIndex: 60,
+          position: 'fixed', left: 'var(--sidebar-w, 0px)', right: 0, bottom: 0, zIndex: 60,
           background: C.red, borderTop: `2px solid ${C.cream}`,
           padding: '12px 16px', boxShadow: '0 -6px 20px rgba(0,0,0,0.5)',
         }}>

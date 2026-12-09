@@ -1,6 +1,5 @@
 'use client'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import Link from 'next/link'
 import { CALL_CATEGORIES, callCategorySpec, type CallCategory } from '@/lib/callCategories'
 import { isoDate, addDaysISO, mondayOfISO, dateLabel } from '@/lib/dates'
 import type { Customer } from '@/lib/types'
@@ -504,7 +503,6 @@ export default function CallsPage() {
       <div style={{ maxWidth: 960, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
-          <Link href="/" style={{ color: C.tan, fontSize: 13, textDecoration: 'none' }}>← Dashboard</Link>
           <h1 style={{ color: C.cream, fontSize: 22, fontWeight: 700, margin: 0, flex: 1 }}>Call Log</h1>
           <span style={{ color: C.tan, fontSize: 13 }}>{thisWeek} this week · {rows.length} in {FETCH_DAYS} days</span>
         </div>

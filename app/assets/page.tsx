@@ -227,7 +227,6 @@ function Shell({ children }: { children: React.ReactNode }) {
         padding: '12px 16px', display: 'flex', alignItems: 'center', gap: 12,
         position: 'sticky', top: 0, zIndex: 50,
       }}>
-        <Link href="/" style={{ color: C.tan, fontSize: 26, textDecoration: 'none', lineHeight: 1, padding: '4px 8px 8px 0' }}>‹</Link>
         <h1 style={{ color: C.cream, fontSize: 18, fontWeight: 700, margin: 0 }}>Assets</h1>
       </header>
       <div style={{ padding: 16, maxWidth: 860, margin: '0 auto' }}>{children}</div>

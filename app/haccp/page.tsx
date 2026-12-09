@@ -374,8 +374,6 @@ export default function HACCPPage() {
         padding: '0 2rem', height: '64px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexShrink: 0,
       }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
-          <Link href="/" style={{ color: C.lightBrown, fontSize: '0.82rem', textDecoration: 'none' }}>← Dashboard</Link>
-          <span style={{ color: 'rgba(166,120,90,0.3)' }}>|</span>
           <div>
             <span style={{ fontFamily: 'Georgia, serif', fontSize: '1rem', fontWeight: 700, color: C.cream, letterSpacing: '0.06em', textTransform: 'uppercase' }}>
               HACCP Compliance

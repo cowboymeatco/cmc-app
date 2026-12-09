@@ -112,7 +112,6 @@ export default function InvoicesPage() {
     <main style={{ minHeight: '100vh', background: C.dark, color: C.cream, padding: '1rem', fontFamily: 'inherit' }}>
       <div style={{ maxWidth: 960, margin: '0 auto' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 14 }}>
-          <Link href="/" style={{ color: C.tan, textDecoration: 'none' }}>← Home</Link>
           <h1 style={{ margin: 0, fontSize: '1.4rem' }}>Invoices</h1>
         </div>
 
