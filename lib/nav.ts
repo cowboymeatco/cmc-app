@@ -40,6 +40,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { href: '/orders',               label: 'Retail Orders',        icon: '🛒', badge: 'orders' },
       { href: '/cutting-instructions', label: 'Cutting Instructions', icon: '📋', badge: 'cutInstr', newBadge: true },
       { href: '/invoices',             label: 'Invoices',             icon: '🧾' },
+      { href: '/billing',              label: 'Billing',              icon: '💵' },
     ],
   },
   {
@@ -94,7 +95,6 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       { href: '/exec',          label: 'Executive',           icon: '💼', execOnly: true },
       { href: '/reports',       label: 'Reports',             icon: '📊', execOnly: true },
-      { href: '/billing',       label: 'Billing',             icon: '💵', execOnly: true },
       { href: '/performance',   label: 'Performance',         icon: '📉', execOnly: true },
       { href: '/capacity',      label: 'Production Capacity', icon: '🏭', execOnly: true },
       { href: '/assets',        label: 'Assets',              icon: '🧰', execOnly: true },
