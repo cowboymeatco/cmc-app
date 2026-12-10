@@ -58,7 +58,33 @@ export async function POST(req: NextRequest) {
     .single()
 
   if (error) return NextResponse.json({ error: error.message }, { status: 500 })
-  return NextResponse.json(data)
+
+  // The same package scanned into an order a second time. Ronnie Hofer's
+  // brotwurst went in on Nov 23 and again in a new session on Dec 8, and the
+  // order read 41 lb packed against 20 ordered (Charlie, 2026-12-08). A scale
+  // barcode is PLU + weight, so two fixed-weight packages in one session can
+  // share one honestly; only a match in an EARLIER session of the same order is
+  // called out. The scan is saved either way — the packer decides.
+  let duplicate_of: { box_number: number; pack_date: string } | null = null
+  if (body.barcode) {
+    try {
+      const { data: box } = await supabaseAdmin
+        .from('boxes').select('order_id, pack_date').eq('id', body.box_id).single()
+      if (box?.order_id) {
+        const { data: others } = await supabaseAdmin
+          .from('boxes').select('id, box_number, pack_date')
+          .eq('order_id', box.order_id).neq('pack_date', box.pack_date)
+        const ids = (others ?? []).map(b => b.id)
+        if (ids.length) {
+          const { data: hit } = await supabaseAdmin
+            .from('box_scans').select('box_id').eq('barcode', body.barcode).in('box_id', ids).limit(1)
+          const b = hit?.[0] ? (others ?? []).find(o => o.id === hit[0].box_id) : null
+          if (b) duplicate_of = { box_number: b.box_number, pack_date: b.pack_date }
+        }
+      }
+    } catch { /* a missed warning is not worth failing a saved scan over */ }
+  }
+  return NextResponse.json(duplicate_of ? { ...data, duplicate_of } : data)
 }
 
 export async function DELETE(req: NextRequest) {
