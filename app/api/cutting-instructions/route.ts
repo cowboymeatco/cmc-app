@@ -2,6 +2,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabaseAdmin'
 import { unlinkInstruction } from '@/lib/cuttingLinks'
+import { matchInfoProblems, matchInfoMessage } from '@/lib/cutCardMatch'
 
 export const dynamic = 'force-dynamic'
 
@@ -39,6 +40,14 @@ export async function GET(req: NextRequest) {
 // POST /api/cutting-instructions â€” create new instruction internally
 export async function POST(req: NextRequest) {
   const body = await req.json()
+  // Every new card here is 'pending' with no appointment, so it must carry
+  // enough for the desk to match it: phone, owner, kill date (Charlie,
+  // 2026-12-10). Nothing in the app posts here today; the New Cutting Card
+  // button opens the public form, which asks the same questions.
+  const problems = matchInfoProblems(body)
+  if (problems.length) {
+    return NextResponse.json({ error: matchInfoMessage(problems), missing: problems }, { status: 400 })
+  }
   const { data, error } = await supabaseAdmin
     .from('cutting_instructions')
     .insert([{ status: 'pending', data: body }])
