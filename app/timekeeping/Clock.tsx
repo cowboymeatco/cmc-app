@@ -18,7 +18,7 @@ import {
   accrualPerHour, annualPtoRate, between, calcShift, fmt12, fmtHours, nextAnniversary, shiftSegments, splitOvertime, toMin, yearsOfService,
 } from '@/lib/timekeeping'
 import { Schedule, TimeOffRequest, TkEmployee, ptoSummary } from '@/lib/timeclock'
-import { BreakPills, C, Stat, api, bigBtn, card, h2, printBackButton } from './shared'
+import { BreakPills, C, Stat, api, bigBtn, card, h2, openPrintout, printBackButton } from './shared'
 import { MySchedule } from './ScheduleTab'
 
 const IDLE_SIGN_OUT_MS = 20_000
@@ -367,8 +367,7 @@ export function KioskClock({ onChange }: { onChange?: () => void }) {
     }
     const html = buildSummaryHTML(emp, shifts.filter(s => s.date >= from && s.date <= to),
       from, to, range === 'day' ? 'Day' : 'Week', nowHHMM, accrual, roll, window.location.pathname + window.location.search)
-    const win = window.open('', '_blank')
-    if (win) { win.document.write(html); win.document.close() }
+    openPrintout(html)
   }
 
   const submitRequest = async (body: { type: 'PTO' | 'Unpaid'; from: string; to: string; partial: number | null; note: string }) => {

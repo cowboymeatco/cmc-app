@@ -16,7 +16,7 @@
 import { addDaysISO, dateLabel, mondayOfISO } from '@/lib/dates'
 import { PTO_RULES, Shift, accrualPerHour, annualPtoRate, calcShift, fmt12, nextAnniversary, yearsOfService } from '@/lib/timekeeping'
 import { TimeOffRequest, TkEmployee, ptoSummary } from '@/lib/timeclock'
-import { printBackButton } from './shared'
+import { openPrintout, printBackButton } from './shared'
 
 export interface TakenDay { date: string; hours: number; note: string }
 
@@ -241,6 +241,5 @@ export function ptoStatementHTML(statements: PtoStatement[], today: string, nowH
 /** Opens the printout in its own tab, the way the Payroll sheet does. */
 export function printPtoStatements(employees: TkEmployee[], shifts: Shift[], requests: TimeOffRequest[], today: string, nowHHMM: string) {
   const statements = employees.map(e => buildPtoStatement(e, shifts, requests, today, nowHHMM))
-  const w = window.open('', '_blank')
-  if (w) { w.document.write(ptoStatementHTML(statements, today, nowHHMM)); w.document.close() }
+  openPrintout(ptoStatementHTML(statements, today, nowHHMM))
 }

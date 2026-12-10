@@ -13,7 +13,7 @@ import { useState } from 'react'
 import { addDaysISO, dateLabel } from '@/lib/dates'
 import { Shift, calcShift, splitOvertime } from '@/lib/timekeeping'
 import { TimeOffRequest, TkEmployee } from '@/lib/timeclock'
-import { C, card, h2, th, td, btn, Pill, printBackButton } from './shared'
+import { C, card, h2, th, td, btn, Pill, openPrintout, printBackButton } from './shared'
 
 interface PayRow {
   empId:   string
@@ -121,8 +121,7 @@ export function PayrollTab({ employees, shifts, requests, thisMonday, today, now
       <div class="foot">Hours in decimals, as QuickBooks takes them (7.75 = 7 h 45 min). Overtime is hours worked over 40 in the week; PTO and unpaid time off don't count toward it. Check off each row as it's entered.</div>
       ${printBackButton('/timekeeping', 'Back to timekeeping')}
       <script>window.onload = () => window.print()</script></body></html>`
-    const w = window.open('', '_blank')
-    if (w) { w.document.write(html); w.document.close() }
+    openPrintout(html)
   }
 
   const num = (v: number, color?: string) => (

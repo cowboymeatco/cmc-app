@@ -76,13 +76,29 @@ export async function api<T = unknown>(path: string, init: RequestInit & { token
 }
 
 /**
+ * Open a printout in its own tab. The tab gets a real (blob:) address rather
+ * than an about:blank one written into: iPad Safari renders the print preview
+ * from the tab's address, so an about:blank tab printed a blank page.
+ * Call it straight from the click, or the popup blocker eats it.
+ */
+export function openPrintout(html: string) {
+  const url = URL.createObjectURL(new Blob([html], { type: 'text/html' }))
+  window.open(url, '_blank')
+  setTimeout(() => URL.revokeObjectURL(url), 10 * 60_000)
+}
+
+/**
  * A big "Back" button for the printout pages, which open in their own tab.
  * Without it the iPad is stuck on the printout — and with Guided Access on
  * there's no tab bar to escape by. The button never prints, and being fixed it
  * adds nothing to the page height the label printer measures. `autoClose`
- * also closes the tab on its own once the print dialog is done.
+ * also returns to the clock on its own after 90 s. Not on 'afterprint': iPad
+ * Safari fires that as soon as the preview is built, so closing then blanked
+ * the page before it printed.
  */
 export function printBackButton(backUrl: string, label: string, autoClose = false): string {
+  // The printout's own address is blob:, which a relative path can't resolve against.
+  const back = typeof window === 'undefined' ? backUrl : new URL(backUrl, window.location.origin).href
   return `<style>
     .tk-back { position: fixed; top: 12px; right: 12px; z-index: 10; background: #1A0A04; color: #F2E8D9; border: none;
       border-radius: 10px; padding: 16px 22px; font: 700 18px Arial, sans-serif; cursor: pointer; box-shadow: 0 2px 8px rgba(0,0,0,0.35); }
@@ -93,8 +109,8 @@ export function printBackButton(backUrl: string, label: string, autoClose = fals
     function tkBack() {
       // A tab opened by the app can close itself; if this one can't, go back to the clock instead.
       window.close()
-      setTimeout(function () { location.href = ${JSON.stringify(backUrl)} }, 300)
+      setTimeout(function () { location.href = ${JSON.stringify(back)} }, 300)
     }
-    ${autoClose ? "window.addEventListener('afterprint', function () { setTimeout(tkBack, 400) })" : ''}
+    ${autoClose ? 'setTimeout(tkBack, 90000)' : ''}
   </script>`
 }
