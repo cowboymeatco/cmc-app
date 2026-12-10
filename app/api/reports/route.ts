@@ -69,6 +69,7 @@ export async function GET(req: NextRequest) {
     const tagsByName = new Map<string, {
       tag_number: string; product: string; status: string; source_cut: string | null; linked_harvest_id: string | null
       linked_cutting_instruction_id: string | null
+      raw_name: string
     }[]>()
     const tagNamesByKey = new Map<string, Set<string>>()
     for (const t of cureTags ?? []) {
@@ -80,6 +81,7 @@ export async function GET(req: NextRequest) {
         source_cut: t.source_cut ? String(t.source_cut) : null,
         linked_harvest_id: t.linked_harvest_id ? String(t.linked_harvest_id) : null,
         linked_cutting_instruction_id: t.linked_cutting_instruction_id ? String(t.linked_cutting_instruction_id) : null,
+        raw_name: raw,
       })
       tagsByName.set(k, list)
       const names = tagNamesByKey.get(k) ?? new Set<string>()
@@ -122,6 +124,42 @@ export async function GET(req: NextRequest) {
     const tagByLog = new Map<string, string | null>(
       [...(logs ?? []), ...strays].map(l =>
         [String(l.id), ((l as { carcass_tag?: unknown }).carcass_tag as string | null) ?? null]))
+
+    // Pin a seal to its animal by the weight the floor writes on it. A seal
+    // reading "JASON HARRIS 124#" carries that hog's hanging weight, and
+    // nameKey throws the number away — so all thirteen of Jason's ham seals
+    // drew against all five of his sheets, and with halves on two sheets and
+    // quarters on three the ham view couldn't say which cut any seal got
+    // (Charlie, 2026-11-30). Only an exact, unique match among THIS customer's
+    // animals pins; two hogs at one weight, or no match, stay as they were.
+    // In memory only — nothing is written back to the tag.
+    {
+      const byCustomer = new Map<string, Map<number, string[]>>()
+      for (const ci of cis ?? []) {
+        const k = key(ci.customer_name as string)
+        const wts = byCustomer.get(k) ?? new Map<number, string[]>()
+        for (const id of carcassIdx.carcassesFor(ci.id as string)) {
+          const w = carcassIdx.weightOf(id)
+          if (w == null || !(w > 0)) continue
+          const r = Math.round(w)
+          const ids = wts.get(r) ?? []
+          if (!ids.includes(id)) ids.push(id)
+          wts.set(r, ids)
+        }
+        byCustomer.set(k, wts)
+      }
+      for (const [k, tags] of tagsByName) {
+        const wts = byCustomer.get(k)
+        if (!wts) continue
+        for (const t of tags) {
+          if (t.linked_harvest_id || t.linked_cutting_instruction_id) continue
+          const m = t.raw_name.match(/(\d+(?:\.\d+)?)\s*#\s*$/)
+          if (!m) continue
+          const ids = wts.get(Math.round(Number(m[1])))
+          if (ids && ids.length === 1) t.linked_harvest_id = ids[0]
+        }
+      }
+    }
 
     const rows = (cis ?? []).map(ci => {
       const data = ci.data as { killDate?: string; portion?: string } | null
