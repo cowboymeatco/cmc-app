@@ -87,6 +87,12 @@ type SessionStatus = 'scanning' | 'burger' | 'value_add' | 'ready_to_invoice' | 
 // waiting on the grinder. A burger session can be opened and scanned like a
 // scanning one, and goes on to Value Add or Complete from there.
 
+/** Two customer names that are the same person, ignoring case and spacing. */
+function sameName(a: string | null | undefined, b: string | null | undefined): boolean {
+  const k = (x: string | null | undefined) => (x ?? '').trim().replace(/\s+/g, ' ').toLowerCase()
+  return !!k(a) && k(a) === k(b)
+}
+
 /** Where a packed session goes when the crew calls it done. */
 function finishedStatus(cmc: boolean | null | undefined): SessionStatus {
   return cmc ? 'complete' : 'ready_to_invoice'
@@ -1413,7 +1419,15 @@ export default function ScannerPage() {
       const scan: ScanLine = await res.json()
       setScans(prev => [scan, ...prev])
       setSessionScans(prev => [...prev, scan])
-      if (labelWarn) {
+      const dup = (scan as ScanLine & { duplicate_of?: { box_number: number; pack_date: string } }).duplicate_of
+      if (dup) {
+        // Saved, but this exact label already went to this order in an earlier
+        // session — most likely the same package scanned twice.
+        setLastKind('warn')
+        setLastItem(`${itemName}  ·  ${weightLbs.toFixed(2)} lb  —  ALREADY PACKED for this order (${dup.pack_date}, box ${dup.box_number}). Same package? Take it out.`)
+        setFlash('warn')
+        setTimeout(() => setFlash(null), 6000)
+      } else if (labelWarn) {
         // Saved — the package is in the box — but it went out on the wrong label.
         setLastKind('warn')
         setLastItem(`${itemName}  ·  ${weightLbs.toFixed(2)} lb  —  ${labelWarn}`)
@@ -1550,11 +1564,44 @@ export default function ScannerPage() {
     })
   }
 
+  // ── Pack-out check before a session is called done ───────────────────────
+  // Janine Golando's sheet asked for heart, liver and tongue; the still-to-pack
+  // list showed all three unpacked and the session went to complete anyway,
+  // because nothing looked at it on the way out (Charlie, 2026-11-13). Finishing
+  // with lines still owed now takes a reason, and the reason goes on the
+  // session notes so the office sees it before the customer is called. Lines
+  // whose PLU nobody has linked can show here even though they were packed —
+  // the reason box is where the packer says so.
+  const FINISHED: SessionStatus[] = ['ready_to_invoice', 'complete']
+  async function confirmPackOut(missing: string[], prevNotes: string): Promise<string | false> {
+    if (missing.length === 0) return prevNotes
+    const shown = missing.slice(0, 15).join('\n  • ')
+    const more  = missing.length > 15 ? `\n  …and ${missing.length - 15} more` : ''
+    const why = window.prompt(
+      `The cutting sheet still shows ${missing.length} line${missing.length === 1 ? '' : 's'} not packed:\n  • ${shown}${more}\n\n` +
+      `To complete anyway, type why (e.g. "customer declined", "packed – PLU not linked"). Cancel to keep packing.`)
+    if (why === null || !why.trim()) return false
+    const stamp = new Date().toLocaleString('en-US', { timeZone: 'America/Denver', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+    const note  = `[${stamp}] Completed with ${missing.length} unpacked: ${missing.join(', ')}. Reason: ${why.trim()}`
+    return prevNotes?.trim() ? `${prevNotes.trim()}\n${note}` : note
+  }
+
   async function updateSessionStatus(status: SessionStatus) {
+    let notes: string | undefined
+    if (FINISHED.includes(status) && !FINISHED.includes(currentStatus)) {
+      const missing = remainingLines.map(({ line, of, done }) => of > 1 ? `${line.label} (${done}/${of})` : line.label)
+      const prev = sessions.find(x => x.customer_name === customer && x.session_date === date)?.notes ?? ''
+      const ok = await confirmPackOut(missing, prev)
+      if (ok === false) return
+      if (missing.length) notes = ok
+    }
     setCurrentStatus(status)
+    if (notes !== undefined) {
+      setSessions(prev => prev.map(x => x.customer_name === customer && x.session_date === date ? { ...x, notes: notes as string } : x))
+    }
     await fetch('/api/processing/sessions', {
       method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ customer_name: customer, session_date: date, status }),
+      body: JSON.stringify({ customer_name: customer, session_date: date, status, ...(notes !== undefined ? { notes } : {}) }),
     })
   }
 
@@ -1572,6 +1619,19 @@ export default function ScannerPage() {
   }
 
   async function quickStatus(s: SessionWithStats, status: SessionStatus) {
+    // The still-to-pack tally only exists inside an open session, so a card
+    // with a cutting sheet behind it is finished from in there, where the
+    // check above runs. Own stock and sheetless sessions finish from the card.
+    if (FINISHED.includes(status) && !FINISHED.includes(s.status as SessionStatus)) {
+      try {
+        const r = await fetch(`/api/processing/expected?customer_name=${encodeURIComponent(s.customer_name)}&date=${s.session_date}`)
+        const d = await r.json()
+        if (d?.found && Array.isArray(d.lines) && d.lines.length > 0) {
+          window.alert(`${s.customer_name} has a cutting sheet. Open the session and press ✓ Complete there so the pack list gets checked.`)
+          return
+        }
+      } catch { /* the check is a safeguard, not a gate on a bad network */ }
+    }
     await fetch('/api/processing/sessions', {
       method: 'PATCH', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ customer_name: s.customer_name, session_date: s.session_date, status }),
@@ -2054,8 +2114,18 @@ export default function ScannerPage() {
       // the order's fill, so a session packing one order carries the link
       // onto every box it adds; a session whose boxes point at different
       // orders (or none) leaves the new box for the packer to link.
+      //
+      // Only when the session IS that customer, though. A shared session like
+      // "CMC RETAIL" packs a different retail customer into every box, and box
+      // 2 was coming up linked to — and labelled for — box 1's customer
+      // (Annalea, 2026-11-20: "The first box scanned in will carry over to
+      // next box"). There the new box starts blank for the packer to link.
       const linked = siblings.filter(b => b.order_id)
-      const orderId = linked.length && linked.every(b => b.order_id === linked[0].order_id) ? linked[0].order_id : null
+      const sameOrder = linked.length > 0 && linked.every(b => b.order_id === linked[0].order_id)
+      const orderName = sameOrder
+        ? (orders.find(o => o.id === linked[0].order_id)?.customer_name ?? linked[0].box_label ?? '')
+        : ''
+      const orderId = sameOrder && sameName(orderName, cust) ? linked[0].order_id : null
       const res = await fetch('/api/boxes', {
         method:  'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -2142,8 +2212,12 @@ export default function ScannerPage() {
   // ── Tie a box to a retail order ──────────────────────────────────────────────
   async function linkOrder(box: BoxRecord, order: RetailOrderLite) {
     setShowOrderPicker(false)
-    // Auto-fill the box recipient from the order if it's still blank.
-    const nextLabel = (box.box_label && box.box_label.trim()) ? box.box_label : order.customer_name
+    // Auto-fill the box recipient from the order if it's still blank — or if
+    // it is only the name of the order this box was linked to before, which
+    // nobody typed and which would print the wrong customer on the label.
+    const prevName = box.order_id ? orders.find(o => o.id === box.order_id)?.customer_name : undefined
+    const typed    = box.box_label?.trim() && !(prevName && sameName(box.box_label, prevName))
+    const nextLabel = typed ? box.box_label : order.customer_name
     setBoxes(prev => prev.map(b => b.id === box.id ? { ...b, order_id: order.id, box_label: nextLabel } : b))
     setActiveBox(prev => prev && prev.id === box.id ? { ...prev, order_id: order.id, box_label: nextLabel } : prev)
     await fetch('/api/boxes', {
@@ -2153,12 +2227,15 @@ export default function ScannerPage() {
     })
   }
   async function unlinkOrder(box: BoxRecord) {
-    setBoxes(prev => prev.map(b => b.id === box.id ? { ...b, order_id: null } : b))
-    setActiveBox(prev => prev && prev.id === box.id ? { ...prev, order_id: null } : prev)
+    // The label the link filled in goes with it; a name typed by hand stays.
+    const orderName = orders.find(o => o.id === box.order_id)?.customer_name
+    const label = orderName && box.box_label && sameName(box.box_label, orderName) ? null : (box.box_label ?? null)
+    setBoxes(prev => prev.map(b => b.id === box.id ? { ...b, order_id: null, box_label: label } : b))
+    setActiveBox(prev => prev && prev.id === box.id ? { ...prev, order_id: null, box_label: label } : prev)
     await fetch('/api/boxes', {
       method:  'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body:    JSON.stringify({ id: box.id, order_id: null }),
+      body:    JSON.stringify({ id: box.id, order_id: null, box_label: label }),
     })
   }
   const linkedOrder = activeBox?.order_id ? orders.find(o => o.id === activeBox.order_id) ?? null : null

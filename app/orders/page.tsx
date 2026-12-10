@@ -152,16 +152,21 @@ function StatusBadge({ status }: { status: OrderStatus }) {
 }
 
 // Fill progress bar for an order
-function FillBar({ items }: { items: OrderItem[] }) {
+function FillBar({ items, status }: { items: OrderItem[]; status?: OrderStatus }) {
   if (items.length === 0) return null
   const { lines, done, pct, short } = orderFill(items)
+  // Packed is not the same as handed over, so nothing marks the order for you —
+  // but an order whose every line is in a box shouldn't sit there looking
+  // unfinished (Charlie, 2026-12-08: "Ronnie Hofer is not showing complete yet
+  // we have all their stuff done").
+  const allPacked = lines > 0 && done === lines && status !== undefined && status !== 'fulfilled'
   const totalLb  = items.filter(i => i.unit === 'LB').reduce((s, i) => s + Number(i.qty_ordered), 0)
   const filledLb = items.filter(i => i.unit === 'LB').reduce((s, i) => s + filledQty(i),  0)
 
   return (
     <div style={{ marginTop: '0.5rem' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.72rem', color: C.lightBrown, marginBottom: '0.2rem' }}>
-        <span>{done} / {lines} item{lines === 1 ? '' : 's'} filled{totalLb > 0 ? ` · ${filledLb.toFixed(1)} / ${totalLb.toFixed(1)} lbs` : ''}</span>
+        <span>{done} / {lines} item{lines === 1 ? '' : 's'} filled{totalLb > 0 ? ` · ${filledLb.toFixed(1)} / ${totalLb.toFixed(1)} lbs` : ''}{allPacked && <strong style={{ color: C.green }}> · ✓ All packed — mark fulfilled</strong>}</span>
         <span style={{ color: pct === 100 ? C.green : C.tan, fontWeight: 700 }}>{pct}%</span>
       </div>
       <div style={{ height: 6, background: 'rgba(255,255,255,0.08)', borderRadius: 99, overflow: 'hidden' }}>
@@ -699,13 +704,13 @@ function OrderDetail({ order, onUpdated, onDeleted, pluList }: { order: RetailOr
 
   const nextStatus = NEXT_STATUS[order.status]
 
-  async function advance() {
-    if (!nextStatus) return
+  async function advance(to: OrderStatus | null = nextStatus) {
+    if (!to) return
     setAdvancing(true)
     const res = await fetch('/api/orders', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: order.id, status: nextStatus }),
+      body: JSON.stringify({ id: order.id, status: to }),
     })
     const updated = await res.json()
     setAdvancing(false)
@@ -812,10 +817,20 @@ function OrderDetail({ order, onUpdated, onDeleted, pluList }: { order: RetailOr
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '0.5rem' }}>
           <StatusBadge status={order.status} />
+          {fill.lines > 0 && fill.done === fill.lines && order.status !== 'fulfilled' && nextStatus !== 'fulfilled' && (
+            <button
+              style={BTN(STATUS_COLORS.fulfilled)}
+              onClick={() => advance('fulfilled')}
+              disabled={advancing}
+              title="Every line is packed — mark it fulfilled once it's handed over"
+            >
+              {advancing ? '…' : '✓ All packed — Mark Fulfilled'}
+            </button>
+          )}
           {nextStatus && (
             <button
               style={BTN(STATUS_COLORS[nextStatus])}
-              onClick={advance}
+              onClick={() => advance()}
               disabled={advancing}
             >
               {advancing ? '…' : `→ Mark ${STATUS_LABELS[nextStatus]}`}
@@ -1219,7 +1234,7 @@ function OrderListTab({ fulfilled, pluList, focusOrderId = null }: { fulfilled: 
                 {addressNeed(o)?.missing && <span style={{ color: C.red }}> · ⚠ no address</span>}
               </div>
               )}
-              <FillBar items={o.retail_order_items} />
+              <FillBar items={o.retail_order_items} status={o.status} />
             </div>
           ))}
         </div>
