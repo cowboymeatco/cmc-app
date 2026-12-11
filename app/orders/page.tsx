@@ -1166,17 +1166,16 @@ function OrderListTab({ fulfilled, pluList, focusOrderId = null }: { fulfilled: 
 
   // The case's standing order sits on top of the open list — it is the one
   // the crew fills from whatever comes through, not a pickup on a date. Below
-  // it the open orders rank by value, biggest first (Charlie, 2026-11-01:
-  // "put the things with the highest value highest on the list"), due date
-  // breaking ties. The fulfilled tab stays in due-date order.
+  // it the open orders run by due date, soonest (and overdue) first; orders
+  // due the same day put the bigger dollar value first (Charlie, 2026-12-10 —
+  // replaces the value-first order from 2026-11-01). The fulfilled tab stays
+  // in plain due-date order.
   const list = useMemo(() => [...orders].sort((a, b) => {
     const r = Number(isRestock(b)) - Number(isRestock(a))
     if (r) return r
-    if (!fulfilled) {
-      const v = orderValue(b) - orderValue(a)
-      if (v) return v
-    }
-    return a.due_date.localeCompare(b.due_date)
+    const d = (a.due_date ?? '').localeCompare(b.due_date ?? '')
+    if (d) return d
+    return fulfilled ? 0 : orderValue(b) - orderValue(a)
   }), [orders, fulfilled, orderValue])
 
   function handleUpdated(updated: RetailOrder) {
