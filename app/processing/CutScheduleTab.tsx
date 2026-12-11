@@ -995,8 +995,8 @@ export default function CutScheduleTab() {
   )
 
   return (
-    <div style={{ display: 'flex', gap: '1rem', alignItems: 'flex-start', maxWidth: 1200 }}>
-    <div style={{ flex: '1 1 auto', minWidth: 0, maxWidth: view === 'week' && !showPast ? 1200 : 900 }}>
+    <div style={{ display: 'flex', gap: '1rem', alignItems: 'flex-start', maxWidth: 1200, flexWrap: 'wrap' }}>
+    <div style={{ flex: '1 1 640px', minWidth: 0, maxWidth: view === 'week' && !showPast ? 1200 : 900 }}>
 
       {loadError && (
         <div style={{
@@ -1280,11 +1280,15 @@ export default function CutScheduleTab() {
       )}
 
       {!loading && !showPast && view === 'list' && entries.length > 0 && (
-        <>
+        // The columns never squeeze below a readable width — a narrow or
+        // zoomed window scrolls the list sideways instead of stacking the
+        // Assign button on top of the species chip (Charlie, 2026-12-10).
+        <div style={{ overflowX: 'auto' }}>
+        <div style={{ minWidth: 860 }}>
           {/* Column headers */}
           <div style={{
             display: 'grid',
-            gridTemplateColumns: '24px 30px 1fr 80px 56px 64px 84px 52px 44px 30px 88px',
+            gridTemplateColumns: '24px 30px minmax(190px, 1fr) 80px 56px 64px 84px 52px 44px 30px 88px',
             gap: '0.5rem', padding: '0 0.75rem', marginBottom: '0.4rem',
           }}>
             {['', '#', 'Customer', 'Species', 'Cut', 'Hang Wt', 'Hanging', 'Sheet', 'Score', '', ''].map((h, i) => (
@@ -1466,7 +1470,7 @@ export default function CutScheduleTab() {
                     onDragEnd={handleDragEnd}
                     style={{
                       display: 'grid',
-                      gridTemplateColumns: '24px 30px 1fr 80px 56px 64px 84px 52px 44px 30px 88px',
+                      gridTemplateColumns: '24px 30px minmax(190px, 1fr) 80px 56px 64px 84px 52px 44px 30px 88px',
                       gap: '0.5rem', alignItems: 'center',
                       background: 'rgba(0,0,0,0.18)',
                       border: `1px dashed ${isOver ? C.amber : tooEarly ? 'rgba(239,68,68,0.55)' : 'rgba(166,120,90,0.35)'}`,
@@ -1546,7 +1550,7 @@ export default function CutScheduleTab() {
                   onDragEnd={handleDragEnd}
                   style={{
                     display: 'grid',
-                    gridTemplateColumns: '24px 30px 1fr 80px 56px 64px 84px 52px 44px 30px 88px',
+                    gridTemplateColumns: '24px 30px minmax(190px, 1fr) 80px 56px 64px 84px 52px 44px 30px 88px',
                     gap: '0.5rem', alignItems: 'center',
                     background: C.dark,
                     borderTop:    `1px solid ${isOver ? C.amber : entry.locked ? 'rgba(239,68,68,0.35)' : 'rgba(166,120,90,0.18)'}`,
@@ -1939,7 +1943,8 @@ export default function CutScheduleTab() {
               {' · '}<span style={{ color: C.red }}>10+d</span>
             </span>
           </div>
-        </>
+        </div>
+        </div>
       )}
 
       {/* ── Off the rail lately ──────────────────────────────────────────────
