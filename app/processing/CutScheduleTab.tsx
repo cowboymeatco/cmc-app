@@ -13,7 +13,9 @@ import {
   calcScore, speciesColor, speciesIcon, portionBadge, cutDateByKey, hangAtCut, hangColor, autoDateBreaks, moveDayIntoDateOrder,
   carcassTotals, FUTURE_WINDOW_DEFAULT_DAYS, FUTURE_WINDOW_CHOICES, buildCarcassLinks, scannedCutDay,
   type CarcassAverages, avgLbsFor, moveItemToDay, layoutByWeight,
+  planSig, type SavedItem,
 } from '@/lib/cutSchedule'
+import { okToLeave, useUnsavedGuard } from '@/lib/unsavedGuard'
 import { isoDate, dateLabel, addDaysISO, mondayOfISO, daysBetweenISO } from '@/lib/dates'
 
 // How far out the bookings rail looks. Remembered per machine so the planner
@@ -293,6 +295,29 @@ export default function CutScheduleTab() {
   const [loadError,   setLoadError]   = useState(false)
   const [saving,      setSaving]      = useState(false)
   const [savedAt,     setSavedAt]     = useState<string | null>(null)
+  const [saveError,   setSaveError]   = useState<string | null>(null)
+  // Changes made here that Save hasn't written yet, and the version of the plan
+  // they were made on top of. Saving replaces the whole plan, so handleSave
+  // compares that version with what's stored before it writes.
+  const [dirty,       setDirty]       = useState(false)
+  const editCount = useRef(0)
+  const loadedSig = useRef('')
+  useUnsavedGuard(dirty)
+
+  /** Every change a person makes to the plan goes through here. */
+  const edit = (next: ListItem[] | ((prev: ListItem[]) => ListItem[])) => {
+    editCount.current += 1
+    setEntries(next)
+    setDirty(true)
+    setSavedAt(null)
+  }
+
+  // Assigning, linking a scan sheet, grind-all and putting one back all reload
+  // the plan when they finish, which drops anything not saved yet.
+  const okToReload = () => okToLeave(
+    'You have unsaved changes to the cut schedule.\n\n' +
+    'This reloads the plan when it finishes, and they will be lost. Cancel to save first, or OK to go on without them.'
+  )
   const [dragging,    setDragging]    = useState<string | null>(null)
   const [dragOver,    setDragOver]    = useState<string | null>(null)
   const [cutting,     setCutting]     = useState<Set<string>>(new Set())
@@ -514,6 +539,8 @@ export default function CutScheduleTab() {
         setFutureBookings(futureBookings)
         setHarvestDays(harvestDays)
         setEntries(buildEntries(logs, apptMap, instrIds, saved, assignments, weightsRef.current, futureBookings, instrByBuyer))
+        loadedSig.current = planSig(saved, isoDate())
+        setDirty(false)
         setLoadError(false)
       } while (pending.current)
     } catch {
@@ -548,6 +575,7 @@ export default function CutScheduleTab() {
   }
 
   const openAssign = (entry: ScheduleEntry) => {
+    if (!okToReload()) return
     const appt = appts.find(a => a.id === entry.source_appointment_id)
     if (!appt) return
     const producer = entry.producer.trim()
@@ -582,6 +610,7 @@ export default function CutScheduleTab() {
   }
 
   const openGrindAll = (entry: ScheduleEntry) => {
+    if (!okToReload()) return
     const slot = grindSlot(entry)
     const appt = appts.find(a => a.id === entry.source_appointment_id)
     if (!slot || !appt) return
@@ -600,7 +629,7 @@ export default function CutScheduleTab() {
 
   // ── Recalculate ───────────────────────────────────────────────────────────────
   const handleRecalculate = () => {
-    setEntries(prev => {
+    edit(prev => {
       const rescored = prev.map(e =>
         e.type === 'carcass' ? { ...e, priority_score: calcScore(e, weights) } : e
       )
@@ -637,7 +666,7 @@ export default function CutScheduleTab() {
   }
   const handleDrop = (targetKey: string) => {
     if (!dragging || dragging === targetKey) { setDragging(null); setDragOver(null); return }
-    setEntries(prev => {
+    edit(prev => {
       const list    = [...prev]
       const fromIdx = list.findIndex(e => e.key === dragging)
       const toIdx   = list.findIndex(e => e.key === targetKey)
@@ -657,7 +686,7 @@ export default function CutScheduleTab() {
   // themselves have no business in the rail.
   const handleDropToRail = () => {
     if (!dragging) { setDragOver(null); return }
-    setEntries(prev => {
+    edit(prev => {
       const list    = [...prev]
       const fromIdx = list.findIndex(e => e.key === dragging)
       if (fromIdx === -1 || list[fromIdx].type === 'break') return prev
@@ -675,7 +704,7 @@ export default function CutScheduleTab() {
   const handleDropOnDay = (date: string) => {
     if (!dragging) return
     const key = dragging
-    setEntries(prev => autoDateBreaks(moveItemToDay(prev, key, date)).map((e, i) => ({ ...e, rank: i + 1 })))
+    edit(prev => autoDateBreaks(moveItemToDay(prev, key, date)).map((e, i) => ({ ...e, rank: i + 1 })))
     setDragging(null); setDragOver(null)
   }
 
@@ -686,7 +715,7 @@ export default function CutScheduleTab() {
     try {
       const killDays = new Set(harvestDays.map(h => h.date))
       const r = layoutByWeight(entries, { today: todayISO, lbsPerDay, averages, killDays })
-      setEntries(r.list)
+      edit(r.list)
       const made = r.daysMade.length
       window.alert(
         `Laid out ${r.placed} row${r.placed !== 1 ? 's' : ''} into the coming days at up to ${lbsPerDay.toLocaleString()} lb a day` +
@@ -700,11 +729,11 @@ export default function CutScheduleTab() {
   }
 
   const handleToggleLock = (key: string) =>
-    setEntries(prev => prev.map(e =>
+    edit(prev => prev.map(e =>
       e.type === 'carcass' && e.key === key ? { ...e, locked: !e.locked } : e))
 
   const handleNoteChange = (key: string, note: string) =>
-    setEntries(prev => prev.map(e =>
+    edit(prev => prev.map(e =>
       e.type === 'carcass' && e.key === key ? { ...e, entry_notes: note } : e))
 
   // ── Day breaks ────────────────────────────────────────────────────────────────
@@ -715,7 +744,7 @@ export default function CutScheduleTab() {
   // day" (Charlie, 2026-09-25). Here nothing sits under it until he drags
   // something there, and he picks its date.
   const handleAddBreak = () =>
-    setEntries(prev => {
+    edit(prev => {
       const newBreak: BreakItem = {
         type: 'break', key: `break_${crypto.randomUUID()}`, rank: 0, break_date: '',
       }
@@ -726,7 +755,7 @@ export default function CutScheduleTab() {
 
   const handleRemoveBreak = (key: string) => {
     setBreakError(prev => (prev?.key === key ? null : prev))
-    setEntries(prev => prev.filter(e => e.key !== key).map((e, i) => ({ ...e, rank: i + 1 })))
+    edit(prev => prev.filter(e => e.key !== key).map((e, i) => ({ ...e, rank: i + 1 })))
   }
 
   // One break per day. Two breaks on the same date split a day's cutting into
@@ -746,7 +775,7 @@ export default function CutScheduleTab() {
     }
     setBreakError(prev => (prev?.key === key ? null : prev))
     // A dated day takes its carcasses with it to where the date belongs.
-    setEntries(prev => moveDayIntoDateOrder(
+    edit(prev => moveDayIntoDateOrder(
       prev.map(e => e.type === 'break' && e.key === key ? { ...e, break_date } : e), key,
     ).map((e, i) => ({ ...e, rank: i + 1 })))
   }
@@ -803,6 +832,7 @@ export default function CutScheduleTab() {
   // changed; the carcass reappears on the schedule with no cutting day, since
   // its place in the saved plan went when it was taken off.
   const handlePutBack = async (row: OffRailRow) => {
+    if (!okToReload()) return
     const { log } = row
     const who = [log.carcass_tag ? `tag ${log.carcass_tag}` : null, row.buyers || null].filter(Boolean).join(' — ')
     if (!window.confirm(
@@ -828,7 +858,22 @@ export default function CutScheduleTab() {
 
   const handleSave = async () => {
     setSaving(true)
+    setSaveError(null)
     try {
+      let latest: unknown = null
+      try {
+        const r = await fetch('/api/cut-schedule?latest=1', { cache: 'no-store' })
+        latest = r.ok ? await r.json() : null
+      } catch { latest = null }
+      if (!Array.isArray(latest)) {
+        if (!window.confirm('Couldn’t check whether anyone else saved the plan since you opened it. Save anyway?')) return
+      } else if (planSig(latest as SavedItem[], isoDate()) !== loadedSig.current) {
+        if (!window.confirm(
+          'Someone saved the cut schedule from another screen since you opened it.\n\n' +
+          'Saving now REPLACES their version with yours. Cancel, then refresh the page, to see theirs first.'
+        )) return
+      }
+      const editsSent = editCount.current
       // Placeholders are rebuilt from the bookings on every load, so only the
       // ones actually dropped on a cutting day carry information worth saving.
       // Writing the unplaced ones too would put a few hundred dead rows in the
@@ -873,7 +918,17 @@ export default function CutScheduleTab() {
               }),
         }),
       })
-      if (res.ok) setSavedAt(new Date().toLocaleTimeString())
+      const d = await res.json().catch(() => null) as { error?: string; items?: SavedItem[] } | null
+      if (!res.ok) {
+        setSaveError(`${d?.error ?? `HTTP ${res.status}`}. Your changes are still here; try again.`)
+        return
+      }
+      loadedSig.current = planSig(d?.items ?? [], isoDate())
+      // Something dragged while the save was in the air is still unsaved.
+      if (editCount.current === editsSent) setDirty(false)
+      setSavedAt(new Date().toLocaleTimeString())
+    } catch {
+      setSaveError('Network error. Your changes are still here; try again.')
     } finally {
       setSaving(false)
     }
@@ -1007,7 +1062,7 @@ export default function CutScheduleTab() {
         }}>
           <span>⚠ Couldn&apos;t load the cooler — the schedule below may be incomplete.</span>
           <button
-            onClick={() => loadAll()}
+            onClick={() => { if (okToReload()) loadAll() }}
             style={{
               background: 'transparent', border: `1px solid rgba(239,68,68,0.45)`, color: C.red,
               borderRadius: 4, padding: '0.3rem 0.9rem', fontWeight: 700, fontSize: '0.8rem', cursor: 'pointer',
@@ -1161,6 +1216,25 @@ export default function CutScheduleTab() {
           </>}
         </div>
       </div>
+
+      {saveError && (
+        <div role="alert" style={{
+          background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.45)',
+          borderRadius: 4, padding: '0.45rem 1rem', marginBottom: '1rem',
+          fontSize: '0.8rem', color: C.red, fontWeight: 700,
+        }}>
+          ⚠ Not saved: {saveError}
+        </div>
+      )}
+      {dirty && !saveError && (
+        <div style={{
+          background: 'rgba(245,158,11,0.1)', border: '1px solid rgba(245,158,11,0.4)',
+          borderRadius: 4, padding: '0.45rem 1rem', marginBottom: '1rem',
+          fontSize: '0.8rem', color: C.amber, fontWeight: 700,
+        }}>
+          Unsaved changes. Save Order to keep them.
+        </div>
+      )}
 
       {/* Saved indicator */}
       {savedAt && (
@@ -1706,7 +1780,7 @@ export default function CutScheduleTab() {
                         if (!full && !alarm) {
                           return (
                             <button
-                              onClick={e => { e.stopPropagation(); setLinkModal(entry) }}
+                              onClick={e => { e.stopPropagation(); if (okToReload()) setLinkModal(entry) }}
                               onDragStart={e => e.stopPropagation()}
                               title="Not scanned into a packing session yet — normal while it is still hanging. Link it by hand if the scan was missed."
                               style={{
@@ -1736,7 +1810,7 @@ export default function CutScheduleTab() {
                             </span>
                             {!full && (
                               <button
-                                onClick={e => { e.stopPropagation(); setLinkModal(entry) }}
+                                onClick={e => { e.stopPropagation(); if (okToReload()) setLinkModal(entry) }}
                                 onDragStart={e => e.stopPropagation()}
                                 title="Link this animal to the session its boxes were packed under"
                                 style={{

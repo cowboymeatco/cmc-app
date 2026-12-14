@@ -18,7 +18,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import {
-  DEFAULT_WEIGHTS, buildEntries, loadScheduleData, planIsLive, cutDateByKey,
+  DEFAULT_WEIGHTS, buildEntries, loadScheduleData, planSig, cutDateByKey,
   moveItemToDay, moveDayIntoDateOrder, dayLoads, avgLbsFor, rowLbs, hangAtCut, hangColor,
   speciesColor, speciesIcon, portionBadge, nextCuttingDayISO,
   type ListItem, type ScheduleEntry, type BreakItem, type FutureItem,
@@ -124,16 +124,6 @@ function removeDay(list: ListItem[], breakKey: string): ListItem[] {
   const [gone] = secs.splice(idx, 1)
   secs[0].items = [...gone.items, ...secs[0].items]
   return fromSections(secs)
-}
-
-/** Fingerprint of the saved plan. Every save deletes and re-inserts the rows,
- *  so their ids change on any save from any screen. */
-function planSig(rows: SavedItem[], today: string): string {
-  const live = planIsLive(rows, today) ? rows : []
-  return live
-    .map(r => r.id ?? `${r.kind}|${r.manual_rank}|${r.appointment_id}|${r.future_appointment_id}|${r.future_seq}|${r.break_date}`)
-    .sort()
-    .join(',')
 }
 
 /** Same rows the desktop planner writes (CutScheduleTab handleSave). */
@@ -471,7 +461,7 @@ export default function CutPlanPage() {
 
             <div style={{ textAlign: 'center', marginTop: '1.5rem', fontSize: '0.75rem', color: C.lightBrown, lineHeight: 1.6 }}>
               Assigning buyers, marking cut, and lay-out by weight stay on the{' '}
-              <Link href="/processing?tab=cut-schedule" style={{ color: C.tan }}>desktop planner</Link>.
+              <Link href="/cut-schedule/desk" style={{ color: C.tan }}>desktop planner</Link>.
               <br />
               <Link href="/cut-schedule" style={{ color: C.tan }}>Crew view</Link>
             </div>

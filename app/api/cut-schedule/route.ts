@@ -89,10 +89,13 @@ export async function POST(req: NextRequest) {
     }
   })
 
-  const { error: insError } = await supabaseAdmin
+  // The stored rows go back so the planner knows which version is its own and
+  // can tell later if somebody else has saved over it.
+  const { data: stored, error: insError } = await supabaseAdmin
     .from('cut_schedule_items')
     .insert(rows)
+    .select('*')
 
   if (insError) return NextResponse.json({ error: insError.message }, { status: 500 })
-  return NextResponse.json({ ok: true })
+  return NextResponse.json({ ok: true, items: stored ?? [] })
 }

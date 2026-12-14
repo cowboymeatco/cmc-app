@@ -52,7 +52,8 @@ export const NAV_GROUPS: NavGroup[] = [
       { href: '/harvest',      label: 'Harvest',             icon: '🐄', badge: 'harvest' },
       { href: '/processing',   label: 'Processing',          icon: '🔪', badge: 'processing' },
       { href: '/scanner',      label: 'Processing Scanner',  icon: '📟' },
-      { href: '/cut-schedule', label: 'Cut Schedule',        icon: '📝' },
+      // The editable planner. The crew's read-only view stays at /cut-schedule.
+      { href: '/cut-schedule/desk', label: 'Cut Schedule',   icon: '📝' },
       { href: '/value-add',    label: 'Value Add',           icon: '🔥', badge: 'valueAdd' },
       { href: '/cooks',        label: 'Cook Tagging',        icon: '🌡️' },
       { href: '/delivery',     label: 'Load Out & Delivery', icon: '🚚', badge: 'delivery' },

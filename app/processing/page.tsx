@@ -3,6 +3,7 @@
 import { useEffect, useState, useCallback, useRef } from 'react'
 import Link from 'next/link'
 import CutScheduleTab from './CutScheduleTab'
+import { okToLeave } from '@/lib/unsavedGuard'
 import CureTagsTab from './CureTagsTab'
 import CloverTab from './CloverTab'
 import QuickBooksTab from './QuickBooksTab'
@@ -1949,6 +1950,8 @@ export default function ProcessingPage() {
   // A tab picked here belongs in the URL, or Back walks out of the page
   // entirely instead of to the tab that was open before it.
   const openTab = useCallback((t: Tab) => {
+    // The cut schedule only writes on Save; switching tabs drops what's unsaved.
+    if (!okToLeave()) return
     setTab(t)
     window.history.replaceState(null, '', `/processing?tab=${t}`)
   }, [])

@@ -152,6 +152,16 @@ export function planIsLive(savedItems: SavedItem[], todayISO: string): boolean {
   return last >= todayISO
 }
 
+/** Fingerprint of the saved plan. Every save deletes and re-inserts the rows,
+ *  so their ids change on any save from any screen. */
+export function planSig(rows: SavedItem[], today: string): string {
+  const live = planIsLive(rows, today) ? rows : []
+  return live
+    .map(r => r.id ?? `${r.kind}|${r.manual_rank}|${r.appointment_id}|${r.future_appointment_id}|${r.future_seq}|${r.break_date}`)
+    .sort()
+    .join(',')
+}
+
 export function calcDaysHanging(harvestDate: string): number {
   return Math.max(0, daysBetweenISO(harvestDate, isoDate()))
 }
