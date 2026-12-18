@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabaseAdmin'
 import { dateLabel } from '@/lib/dates'
 import { SHIFT_COLS, jsonError, requireKiosk, shopNow, toShift } from '@/lib/timeclockServer'
-import { neverClosed } from '@/lib/timekeeping'
+import { MAX_SHIFT_HOURS, minutesSinceClockIn, neverClosed } from '@/lib/timekeeping'
 
 // POST /api/timeclock/punch — { action }. Acts only on the signed-in
 // employee's own shift, and the time is the server's shop clock, not the
@@ -29,10 +29,10 @@ export async function POST(req: NextRequest) {
     // Last night's shift can still be closed this morning — night sanitation
     // clocks in at 22:00 and out at 06:30 — as long as it's inside 24 hours of
     // the clock-in; it counts on the day it started. Anything older was never
-    // closed, and the clock-out time would be a guess: a manager fixes it on
-    // Timesheets.
+    // closed: the worker enters when they left ("I forgot to clock out",
+    // /api/timeclock/fix), which flags it for a manager, then clocks in.
     if (open && neverClosed(open, now.date, now.time)) {
-      return refuse(`You're still clocked in from ${dateLabel(open.date, { weekday: 'long', month: 'numeric', day: 'numeric' })}. Ask a manager to fix that shift, then clock in.`)
+      return NextResponse.json({ error: 'refused', code: 'never_closed', message: `You're still clocked in from ${dateLabel(open.date, { weekday: 'long', month: 'numeric', day: 'numeric' })}. Tap "I forgot to clock out" and enter when you left, then clock in.` }, { status: 409 })
     }
     const onLunch = !!open?.lunchStart && !open.lunchEnd
     const breakIdx = open ? open.breaks.findIndex(b => !b.end) : -1
@@ -50,10 +50,17 @@ export async function POST(req: NextRequest) {
     let patch: Record<string, unknown>
     let punch: string
     switch (action) {
-      case 'out':
+      case 'out': {
         if (onLunch) return refuse('End your lunch first.')
         if (onBreak) return refuse('End your break first.')
+        // A clock-out missed one day and punched the next morning would save as
+        // a ~23-hour shift. Past this, ask them when they really left instead.
+        const mins = minutesSinceClockIn(open, now.date, now.time)
+        if (mins > MAX_SHIFT_HOURS * 60) {
+          return NextResponse.json({ error: 'refused', code: 'long_shift', message: `Clocking out now makes a ${Math.floor(mins / 60)}-hour shift. Did you forget to clock out? Tap "I forgot to clock out" and enter when you left.` }, { status: 409 })
+        }
         patch = { clock_out: now.time }; punch = 'out'; break
+      }
       case 'break-start':
         if (onLunch || onBreak) return refuse('You\'re already off the floor.')
         patch = { breaks: [...open.breaks, { start: now.time, end: null }] }; punch = `break-out-${open.breaks.length}`; break

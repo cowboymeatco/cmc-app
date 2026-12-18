@@ -9,13 +9,18 @@
 // The server stamps the time, not the iPad. The front camera takes a small
 // photo at each punch, and the clock signs itself out after a few idle seconds
 // so the next person can't punch on your session.
+//
+// Missed a punch? (Charlie, 2026-12-18.) The worker enters the time they
+// missed: a clock-out (asked first thing when an earlier shift is still open,
+// since that blocks clocking in), a clock-in earlier today, or a lunch punch.
+// It counts right away and goes on the manager's "Needs review" list.
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { addDaysISO, dateLabel, isoDate, isoDateTime, mondayOfISO } from '@/lib/dates'
 import { LabelRoll, parseRoll, rollFrameCSS, rollPrintScript } from '@/lib/label'
 import {
   BREAK_RULES, MAX_PAID_BREAK_MINUTES, Segment, Shift,
-  accrualPerHour, annualPtoRate, between, calcShift, fmt12, fmtHours, nextAnniversary, shiftSegments, splitOvertime, toMin, yearsOfService,
+  accrualPerHour, annualPtoRate, between, calcShift, fmt12, fmtHours, neverClosed, nextAnniversary, shiftSegments, splitOvertime, toMin, yearsOfService,
 } from '@/lib/timekeeping'
 import { Schedule, TimeOffRequest, TkEmployee, ptoSummary } from '@/lib/timeclock'
 import { BreakPills, C, Stat, api, bigBtn, card, h2, openPrintout, printBackButton } from './shared'
@@ -49,6 +54,101 @@ function Keypad({ value, onKey, disabled }: { value: string; onKey: (k: string) 
   )
 }
 type PunchAction = 'in' | 'out' | 'break-start' | 'break-end' | 'lunch-start' | 'lunch-end'
+type FixKind = 'out' | 'in' | 'lunch'
+interface FixBody { kind: FixKind; clockIn?: string; clockOut?: string; lunchStart?: string; lunchEnd?: string; breakEnd?: string }
+
+const FLAGGED = 'It\'s flagged for your manager to check.'
+
+/** A time box big enough for a gloved finger. */
+function TimeField({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
+  return (
+    <label style={{ display: 'block', color: C.cream, fontSize: '1rem', margin: '0.5rem 0' }}>
+      {label}
+      <input type="time" value={value} onChange={e => onChange(e.target.value)} style={{
+        display: 'block', marginTop: 4, background: C.dark, color: C.cream, border: `1px solid ${C.tan}`, borderRadius: 8,
+        padding: '0.7rem', fontSize: '1.4rem', minWidth: 200,
+      }} />
+    </label>
+  )
+}
+
+/**
+ * Enter a missed punch. `shift` is the open shift for 'out' and 'lunch';
+ * the server checks every time again and says why if one won't do.
+ */
+function FixForm({ kind, shift, busy, onSubmit, onCancel, cancelLabel = 'Cancel' }: {
+  kind: FixKind; shift?: Shift; busy: boolean
+  onSubmit: (b: FixBody) => void; onCancel?: () => void; cancelLabel?: string
+}) {
+  const [main, setMain] = useState('')
+  const [lunchStart, setLunchStart] = useState('')
+  const [lunchEnd, setLunchEnd] = useState('')
+  const [breakEnd, setBreakEnd] = useState('')
+  const [tookLunch, setTookLunch] = useState(false)
+  const [err, setErr] = useState('')
+  const onLunch = !!shift?.lunchStart && !shift.lunchEnd
+  const openBreak = shift?.breaks.find(b => !b.end)
+  const day = shift ? dateLabel(shift.date, { weekday: 'long', month: 'numeric', day: 'numeric' }) : ''
+
+  const submit = () => {
+    setErr('')
+    if (kind === 'out') {
+      if (!main) return setErr('Enter the time you left.')
+      if (onLunch && !lunchEnd) return setErr('Enter when you came back from lunch.')
+      if (openBreak && !breakEnd) return setErr('Enter when you came back from your break.')
+      if (!shift?.lunchStart && tookLunch && (!lunchStart || !lunchEnd)) return setErr('Enter both lunch times, or untick "I took a lunch".')
+      onSubmit({ kind, clockOut: main, lunchEnd: onLunch || tookLunch ? lunchEnd : undefined, lunchStart: !shift?.lunchStart && tookLunch ? lunchStart : undefined, breakEnd: openBreak ? breakEnd : undefined })
+    } else if (kind === 'in') {
+      if (!main) return setErr('Enter the time you started.')
+      onSubmit({ kind, clockIn: main })
+    } else {
+      if (!onLunch && !lunchStart) return setErr('Enter when your lunch started.')
+      if (!lunchEnd) return setErr('Enter when you came back from lunch.')
+      onSubmit({ kind, lunchStart: onLunch ? undefined : lunchStart, lunchEnd })
+    }
+  }
+
+  return (
+    <div style={{ background: C.darkBrown, border: `1px solid ${C.amber}`, borderRadius: 8, padding: '0.9rem 1rem', marginBottom: '1rem' }}>
+      {kind === 'out' && shift && <>
+        <div style={{ color: C.cream, fontWeight: 700, fontSize: '1.1rem' }}>When did you leave on {day}?</div>
+        <div style={{ color: C.tan, fontSize: '0.85rem' }}>You clocked in at {fmt12(shift.clockIn)}{shift.lunchStart ? `, lunch ${fmt12(shift.lunchStart)}${shift.lunchEnd ? `–${fmt12(shift.lunchEnd)}` : ''}` : ''}. A time earlier than {fmt12(shift.clockIn)} means the next morning.</div>
+        <TimeField label="I left at" value={main} onChange={setMain} />
+        {openBreak && <TimeField label={`Back from the break you started at ${fmt12(openBreak.start)}`} value={breakEnd} onChange={setBreakEnd} />}
+        {onLunch && <TimeField label={`Back from the lunch you started at ${fmt12(shift.lunchStart!)}`} value={lunchEnd} onChange={setLunchEnd} />}
+        {!shift.lunchStart && <>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 10, color: C.cream, fontSize: '1rem', margin: '0.6rem 0' }}>
+            <input type="checkbox" checked={tookLunch} onChange={e => setTookLunch(e.target.checked)} style={{ width: 26, height: 26 }} />
+            I took a lunch that day
+          </label>
+          {tookLunch && <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap' }}>
+            <TimeField label="Lunch started" value={lunchStart} onChange={setLunchStart} />
+            <TimeField label="Back from lunch" value={lunchEnd} onChange={setLunchEnd} />
+          </div>}
+        </>}
+      </>}
+      {kind === 'in' && <>
+        <div style={{ color: C.cream, fontWeight: 700, fontSize: '1.1rem' }}>What time did you start today?</div>
+        <TimeField label="I started at" value={main} onChange={setMain} />
+      </>}
+      {kind === 'lunch' && shift && <>
+        <div style={{ color: C.cream, fontWeight: 700, fontSize: '1.1rem' }}>{onLunch ? 'When did you come back from lunch?' : 'When was your lunch?'}</div>
+        {onLunch
+          ? <TimeField label={`Back from the lunch you started at ${fmt12(shift.lunchStart!)}`} value={lunchEnd} onChange={setLunchEnd} />
+          : <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap' }}>
+              <TimeField label="Lunch started" value={lunchStart} onChange={setLunchStart} />
+              <TimeField label="Back from lunch" value={lunchEnd} onChange={setLunchEnd} />
+            </div>}
+      </>}
+      <div style={{ color: C.lightBrown, fontSize: '0.8rem', margin: '0.4rem 0 0.7rem' }}>Counts right away and goes to your manager to check. A photo is taken when you save.</div>
+      {err && <div style={{ color: C.red, fontSize: '0.9rem', marginBottom: '0.6rem' }}>{err}</div>}
+      <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+        <button style={bigBtn(C.green)} disabled={busy} onClick={submit}>{busy ? 'Saving…' : 'Save'}</button>
+        {onCancel && <button style={{ ...bigBtn('transparent'), border: `1px solid ${C.medBrown}`, color: C.tan }} disabled={busy} onClick={onCancel}>{cancelLabel}</button>}
+      </div>
+    </div>
+  )
+}
 
 export const KIND_LABEL: Record<Segment['kind'], string> = { work: 'Work', break: 'Break', lunch: 'Lunch' }
 
@@ -79,6 +179,7 @@ export function KioskClock({ onChange }: { onChange?: () => void }) {
   const [error, setError] = useState('')
   const [activity, setActivity] = useState(0)   // bumps on every tap, restarts the idle timer
   const [showSched, setShowSched] = useState(false)
+  const [fixing, setFixing] = useState<FixKind | null>(null)
   const [roll, setRoll] = useState<LabelRoll>('4in')
 
   useEffect(() => {
@@ -92,7 +193,7 @@ export function KioskClock({ onChange }: { onChange?: () => void }) {
 
   const signOut = useCallback((msg = '') => {
     if (token) api('/api/timeclock/pin', { method: 'DELETE', token }).catch(() => {})
-    setToken(null); setMe(null); setPin(''); setNotice(''); setError(''); setShowSched(false)
+    setToken(null); setMe(null); setPin(''); setNotice(''); setError(''); setShowSched(false); setFixing(null)
     setPicked(null); setNewPin('')
     setPinError(msg)
     loadRoster()
@@ -114,12 +215,15 @@ export function KioskClock({ onChange }: { onChange?: () => void }) {
     }
   }, [signOut])
 
-  // Walk away and it signs you out. Filling in a time-off request takes longer than a punch.
+  // Walk away and it signs you out. Filling in a time-off request or a missed punch takes longer than a punch.
+  // An earlier shift left open shows the missed clock-out form on its own, so that counts too.
+  const staleOpen = !!me?.shifts.some(s => !s.clockOut && neverClosed(s, today, now ?? '00:00'))
+  const longForm = showSched || !!fixing || staleOpen
   useEffect(() => {
     if (!token) return
-    const t = setTimeout(() => signOut(), showSched ? IDLE_SCHEDULE_MS : IDLE_SIGN_OUT_MS)
+    const t = setTimeout(() => signOut(), longForm ? IDLE_SCHEDULE_MS : IDLE_SIGN_OUT_MS)
     return () => clearTimeout(t)
-  }, [token, activity, showSched, signOut])
+  }, [token, activity, longForm, signOut])
 
   // Front camera: a PIN can be shared, a face on the timesheet can't. If the
   // camera is off or denied the punch still goes through, with no photo.
@@ -286,7 +390,12 @@ export function KioskClock({ onChange }: { onChange?: () => void }) {
   const shifts = me.shifts
   const nowHHMM = now ?? '00:00'
   const thisMonday = mondayOfISO(today)
-  const open = shifts.find(s => !s.clockOut)
+  // An open shift from an earlier day was never closed: it blocks every punch
+  // until they say when they left. It isn't today's shift, so it stays out of
+  // today's numbers.
+  const openAny = shifts.find(s => !s.clockOut)
+  const stale = openAny && neverClosed(openAny, today, nowHHMM) ? openAny : undefined
+  const open = stale ? undefined : openAny
   const onLunch = !!open?.lunchStart && !open.lunchEnd
   const openBreak = open?.breaks.find(b => !b.end)
   const onBreak = !!openBreak
@@ -294,7 +403,7 @@ export function KioskClock({ onChange }: { onChange?: () => void }) {
 
   // Today's punches, plus the open shift when it started last night — the
   // night crew's morning clock-out belongs to the shift it closes.
-  const todays = shifts.filter(s => s.date === today || !s.clockOut)
+  const todays = shifts.filter(s => s !== stale && (s.date === today || !s.clockOut))
   const todayCalcs = todays.map(s => calcShift(s, nowHHMM))
   const todayHours = todayCalcs.reduce((t, c) => t + c.workedHours, 0)
   const todayUpto = todayCalcs.reduce((t, c) => t + c.uptoMinutes, 0)
@@ -312,6 +421,42 @@ export function KioskClock({ onChange }: { onChange?: () => void }) {
     try {
       const r = await api<{ shift: Shift; punch: string; now: { time: string } }>('/api/timeclock/punch', { method: 'POST', token, body: JSON.stringify({ action }) })
       touch(message(r.now.time, r.shift))
+      const blob = await frame
+      if (blob) {
+        const fd = new FormData()
+        fd.append('file', blob, 'punch.jpg'); fd.append('shift_id', r.shift.id); fd.append('punch', r.punch)
+        api('/api/timeclock/photo', { method: 'POST', token, body: fd }).catch(() => {})
+      }
+      await load(token)
+      onChange?.()
+    } catch (e) {
+      const err = e as Error & { status?: number; code?: string }
+      if (err.status === 401) signOut('Signed out — enter your PIN again.')
+      else {
+        setError(err.message); setNotice('')
+        // A clock-out that would run past 16 hours, or an old open shift: ask when they left.
+        if (err.code === 'long_shift' || err.code === 'never_closed') setFixing('out')
+      }
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  /** Save a missed punch; same photo as a punch, filed as fix-in / fix-out / fix-lunch. */
+  const fix = async (body: FixBody) => {
+    if (busy) return
+    setBusy(true); setActivity(a => a + 1)
+    const frame = grabFrame()
+    const wasStale = !!stale
+    try {
+      const r = await api<{ shift: Shift; punch: string }>('/api/timeclock/fix', { method: 'POST', token, body: JSON.stringify(body) })
+      const day = dateLabel(r.shift.date, { weekday: 'short', month: 'numeric', day: 'numeric' })
+      touch(body.kind === 'out'
+        ? `Saved: you left at ${fmt12(body.clockOut!)} on ${day}. ${FLAGGED}${wasStale ? ' You can clock in now.' : ''}`
+        : body.kind === 'in'
+          ? `Saved: you started at ${fmt12(body.clockIn!)} today. You're on the clock. ${FLAGGED}`
+          : `Saved: back from lunch at ${fmt12(body.lunchEnd!)}. ${FLAGGED}`)
+      setFixing(null)
       const blob = await frame
       if (blob) {
         const fd = new FormData()
@@ -426,7 +571,20 @@ export function KioskClock({ onChange }: { onChange?: () => void }) {
         </div>
       )}
 
-      <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '1rem', opacity: busy ? 0.6 : 1 }}>
+      {stale && (
+        <>
+          <div style={{ background: 'rgba(245,158,11,0.12)', border: `1px solid ${C.amber}66`, color: C.cream, borderRadius: 4, padding: '0.6rem 0.8rem', marginBottom: '0.8rem', fontSize: '0.95rem' }}>
+            You never clocked out on {dateLabel(stale.date, { weekday: 'long', month: 'numeric', day: 'numeric' })}. Enter when you left, then you can clock in.
+          </div>
+          <FixForm key={`stale-${stale.id}`} kind="out" shift={stale} busy={busy} onSubmit={fix} />
+        </>
+      )}
+
+      {!stale && fixing && (
+        <FixForm key={fixing} kind={fixing} shift={open} busy={busy} onSubmit={fix} onCancel={() => { setFixing(null); setError('') }} />
+      )}
+
+      {!stale && !fixing && <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '1rem', opacity: busy ? 0.6 : 1 }}>
         {!open && <button style={bigBtn(C.green)} disabled={busy} onClick={() => punch('in', at => `Clocked in at ${fmt12(at)}.`)}>Clock In</button>}
         {open && !onLunch && !onBreak && <button style={bigBtn(C.blue)} disabled={busy} onClick={() => punch('break-start', at =>
           `Break started at ${fmt12(at)}. You've used ${todayBreakMin} break min today. Paid break time is 15 min per break earned — 30 min on an 8+ hour day — taken however you like. Anything over is UPTO (unpaid), figured when you clock out.`)}>Start Break</button>}
@@ -439,7 +597,16 @@ export function KioskClock({ onChange }: { onChange?: () => void }) {
           `Lunch started at ${fmt12(at)}. Take at least 30 min — back ${fmt12(fmtClock(toMin(at) + 30))} or later.`)}>Start Lunch</button>}
         {onLunch && <button style={bigBtn(C.amber)} disabled={busy} onClick={() => punch('lunch-end', at => `Back from lunch at ${fmt12(at)}.`)}>End Lunch</button>}
         {open && !onLunch && !onBreak && <button style={bigBtn(C.red)} disabled={busy} onClick={() => punch('out', clockOutMessage)}>Clock Out</button>}
-      </div>
+      </div>}
+
+      {!stale && !fixing && (
+        <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center', marginBottom: '1rem' }}>
+          <span style={{ color: C.tan, fontSize: '0.9rem', marginRight: 4 }}>Missed a punch?</span>
+          {!open && <button style={{ ...bigBtn('transparent'), border: `1px solid ${C.amber}`, color: C.cream }} onClick={() => { setFixing('in'); setNotice(''); setError('') }}>I forgot to clock in</button>}
+          {open && <button style={{ ...bigBtn('transparent'), border: `1px solid ${C.amber}`, color: C.cream }} onClick={() => { setFixing('out'); setNotice(''); setError('') }}>I forgot to clock out</button>}
+          {open && !open.lunchEnd && <button style={{ ...bigBtn('transparent'), border: `1px solid ${C.amber}`, color: C.cream }} onClick={() => { setFixing('lunch'); setNotice(''); setError('') }}>I forgot a lunch punch</button>}
+        </div>
+      )}
 
       <div style={{ borderTop: '1px solid rgba(166,120,90,0.3)', paddingTop: '0.8rem', marginBottom: '0.8rem' }}>
         <button style={{ ...bigBtn(showSched ? C.medBrown : 'transparent'), border: `1px solid ${C.medBrown}`, color: showSched ? '#fff' : C.cream }}

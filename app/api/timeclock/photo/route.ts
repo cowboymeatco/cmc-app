@@ -17,7 +17,7 @@ export async function POST(req: NextRequest) {
     const shiftId = String(form.get('shift_id') ?? '')
     const punch = String(form.get('punch') ?? '')
     if (!file || !file.type.startsWith('image/') || file.size > MAX_BYTES) return NextResponse.json({ error: 'Bad photo' }, { status: 400 })
-    if (!/^(in|out|lunch-out|lunch-in|break-(out|in)-\d{1,2})$/.test(punch)) return NextResponse.json({ error: 'Bad punch' }, { status: 400 })
+    if (!/^(in|out|lunch-out|lunch-in|break-(out|in)-\d{1,2}|fix-(in|out|lunch))$/.test(punch)) return NextResponse.json({ error: 'Bad punch' }, { status: 400 })
     const { data: shift } = await supabaseAdmin.from('tk_shifts').select('id').eq('id', shiftId).eq('employee_id', auth.employee.id).maybeSingle()
     if (!shift) return NextResponse.json({ error: 'Not your shift' }, { status: 403 })
 
