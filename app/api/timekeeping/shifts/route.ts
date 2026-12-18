@@ -60,6 +60,16 @@ async function record(shift: ShiftRow, action: 'add' | 'edit' | 'void', before: 
   if (error) throw new Error(`Saved, but couldn't write the change log: ${error.message}`)
 }
 
+/**
+ * A manager fixing or voiding a shift has looked at it: any missed punches the
+ * worker entered on it at the kiosk come off the "Needs review" list.
+ */
+async function markKioskFixesReviewed(shiftId: string, note: string) {
+  await supabaseAdmin.from('tk_shift_history')
+    .update({ reviewed_at: new Date().toISOString(), review_note: note.trim().slice(0, 300) })
+    .eq('shift_id', shiftId).eq('source', 'kiosk').is('reviewed_at', null)
+}
+
 async function current(id: string): Promise<ShiftRow | null> {
   const { data, error } = await supabaseAdmin.from('tk_shifts').select(SHIFT_COLS).eq('id', id).maybeSingle()
   if (error) throw new Error(error.message)
@@ -74,7 +84,7 @@ export async function GET(req: NextRequest) {
   if (!employeeId || !from || !to || !ISO.test(from) || !ISO.test(to)) return NextResponse.json({ error: 'employeeId, from and to are required' }, { status: 400 })
   try {
     const [h, v] = await Promise.all([
-      supabaseAdmin.from('tk_shift_history').select('id, shift_id, shop_date, action, before, after, note, at')
+      supabaseAdmin.from('tk_shift_history').select('id, shift_id, shop_date, action, before, after, note, at, source')
         .eq('employee_id', employeeId).gte('shop_date', from).lte('shop_date', to).order('at'),
       supabaseAdmin.from('tk_shifts').select(SHIFT_COLS)
         .eq('employee_id', employeeId).gte('shop_date', from).lte('shop_date', to).not('voided_at', 'is', null).order('shop_date'),
@@ -120,6 +130,7 @@ export async function PATCH(req: NextRequest) {
     if (error) return NextResponse.json({ error: error.code === '23505' ? 'They already have another open shift — close that one first.' : error.message }, { status: 400 })
     const after = data as ShiftRow
     await record(after, 'edit', punches(before), punches(after), b.note!)
+    await markKioskFixesReviewed(after.id, `Fixed by manager: ${b.note!.trim()}`)
     return NextResponse.json({ ok: true })
   } catch (e) {
     return jsonError(e)
@@ -142,6 +153,7 @@ export async function DELETE(req: NextRequest) {
       .update({ voided_at: new Date().toISOString(), void_note: note.slice(0, 300), updated_at: new Date().toISOString() }).eq('id', id)
     if (error) return jsonError(error.message)
     await record(before, 'void', punches(before), null, note)
+    await markKioskFixesReviewed(before.id, `Voided by manager: ${note}`)
     return NextResponse.json({ ok: true })
   } catch (e) {
     return jsonError(e)

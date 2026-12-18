@@ -88,6 +88,15 @@ export function neverClosed(s: Pick<Shift, 'date' | 'clockIn' | 'clockOut'>, tod
   return s.date !== addDaysISO(today, -1) || toMin(nowHHMM) >= toMin(s.clockIn)
 }
 
+/** Longest shift a clock-out at the kiosk will save without asking whether they forgot to clock out. */
+export const MAX_SHIFT_HOURS = 16
+
+/** Minutes from a shift's clock-in to now on the shop clock, across days. */
+export function minutesSinceClockIn(s: Pick<Shift, 'date' | 'clockIn'>, today: string, nowHHMM: string): number {
+  const days = Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${s.date}T00:00:00Z`)) / 86_400_000)
+  return days * 24 * 60 + toMin(nowHHMM) - toMin(s.clockIn)
+}
+
 /**
  * Why a set of punches can't be a shift, or null when they can. Shared by the
  * manager's correction form and its route so both say the same thing. Times

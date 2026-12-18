@@ -68,8 +68,9 @@ export async function api<T = unknown>(path: string, init: RequestInit & { token
   })
   const data = await res.json().catch(() => ({}))
   if (!res.ok) {
-    const err = new Error(data.message || data.error || `Request failed (${res.status})`) as Error & { status?: number }
+    const err = new Error(data.message || data.error || `Request failed (${res.status})`) as Error & { status?: number; code?: string }
     err.status = res.status
+    if (typeof data.code === 'string') err.code = data.code
     throw err
   }
   return data as T

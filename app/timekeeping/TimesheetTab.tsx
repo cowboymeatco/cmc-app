@@ -3,6 +3,10 @@
 // and each person's pay week, where a manager can fix punches — a forgotten
 // clock-out, a missed lunch punch, a shift that never got punched. Every fix
 // needs a reason and shows as edited.
+//
+// On top, "Needs review": missed punches the crew entered themselves at the
+// kiosk. They already count; OK clears one, Fix opens the editor (saving the
+// fix clears it too).
 
 import { useState } from 'react'
 import { addDaysISO, dateLabel } from '@/lib/dates'
@@ -14,7 +18,13 @@ type TkShift = Shift & { editedAt?: string | null; editNote?: string | null; voi
 
 // One line of the change log (tk_shift_history): the punches before and after a manager's fix.
 interface Punches { shop_date: string; clock_in: string; clock_out: string | null; lunch_start: string | null; lunch_end: string | null; breaks: { start: string; end: string | null }[] }
-interface Change { id: string; shift_id: string; shop_date: string; action: 'add' | 'edit' | 'void'; before: Punches | null; after: Punches | null; note: string; at: string }
+interface Change { id: string; shift_id: string; shop_date: string; action: 'add' | 'edit' | 'void'; before: Punches | null; after: Punches | null; note: string; at: string; source?: 'manager' | 'kiosk' }
+/** A missed punch a worker entered at the kiosk, not yet looked at (GET /api/timekeeping/review). */
+export interface ReviewItem {
+  id: string; shift_id: string; employee_id: string; shop_date: string; action: 'add' | 'edit'
+  before: Punches | null; after: Punches | null; note: string; at: string
+  shift: TkShift | null; photo: string | null
+}
 interface Changes { history: Change[]; voided: TkShift[] }
 
 function PunchPhoto({ src, label }: { src?: string; label: string }) {
@@ -132,9 +142,67 @@ function ShiftEditor({ shift, employeeId, date, onDone }: {
   )
 }
 
+// ── Needs review ────────────────────────────────────────────────────────────
+
+function ReviewList({ review, nameOf, reload }: {
+  review: { items: ReviewItem[]; needsSetup: boolean; error?: string }
+  nameOf: (id: string) => string
+  reload: () => Promise<void>
+}) {
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [busyId, setBusyId] = useState<string | null>(null)
+  const [err, setErr] = useState('')
+  if (!review.items.length && !review.needsSetup && !review.error) return null
+
+  const ok = async (id: string) => {
+    setBusyId(id); setErr('')
+    try { await api('/api/timekeeping/review', { method: 'POST', body: JSON.stringify({ id }) }); await reload() }
+    catch (e) { setErr((e as Error).message) }
+    finally { setBusyId(null) }
+  }
+
+  return (
+    <div style={{ ...card, border: `1px solid ${C.amber}88` }}>
+      <h2 style={h2}>Needs review · {review.items.length}</h2>
+      <p style={{ color: C.tan, fontSize: '0.78rem', margin: '0 0 0.5rem' }}>
+        Missed punches the crew entered at the kiosk. They already count in the hours. OK if it looks right; Fix to change it.
+      </p>
+      {review.needsSetup && <div style={{ color: C.red, fontSize: '0.82rem' }}>The review list isn&apos;t set up in the database yet.</div>}
+      {review.error && <div style={{ color: C.red, fontSize: '0.82rem' }}>{review.error}</div>}
+      {err && <div style={{ color: C.red, fontSize: '0.82rem' }}>{err}</div>}
+      {review.items.map(r => (
+        <div key={r.id} style={{ padding: '0.5rem 0', borderBottom: '1px solid rgba(166,120,90,0.15)' }}>
+          <div style={{ display: 'flex', gap: 10, alignItems: 'flex-start', flexWrap: 'wrap' }}>
+            <PunchPhoto src={r.photo ?? undefined} label="at fix" />
+            <div style={{ flex: '1 1 300px', fontSize: '0.85rem' }}>
+              <div style={{ color: C.cream }}>
+                <b>{nameOf(r.employee_id)}</b>{' · '}{dateLabel(r.shop_date, { weekday: 'short', month: 'numeric', day: 'numeric' })}
+                {' · '}<span style={{ color: C.amber, fontWeight: 700 }}>{r.note.split(',')[0]}</span>
+              </div>
+              <div style={{ color: C.lightBrown, fontSize: '0.78rem' }}>entered {stamp(r.at)} MT</div>
+              {r.before && <div style={{ color: C.lightBrown }}>was: {punchLine(r.before)}</div>}
+              {r.after && <div style={{ color: C.cream }}>now: {punchLine(r.after)}</div>}
+              {!r.shift && <div style={{ color: C.red, fontSize: '0.78rem' }}>That shift has since been voided.</div>}
+            </div>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button style={btn(C.green)} disabled={busyId === r.id} onClick={() => ok(r.id)}>{busyId === r.id ? '…' : 'OK'}</button>
+              {r.shift && <button style={btn(C.medBrown)} onClick={() => setEditingId(editingId === r.id ? null : r.id)}>Fix</button>}
+            </div>
+          </div>
+          {editingId === r.id && r.shift && (
+            <ShiftEditor shift={r.shift} employeeId={r.employee_id} date={r.shift.date}
+              onDone={async saved => { setEditingId(null); if (saved) await reload() }} />
+          )}
+        </div>
+      ))}
+    </div>
+  )
+}
+
 // ── Tab ─────────────────────────────────────────────────────────────────────
 
-export function TimesheetTab({ employees, shifts, photos, thisMonday, today, now, earliest, reload }: {
+export function TimesheetTab({ review, employees, shifts, photos, thisMonday, today, now, earliest, reload }: {
+  review: { items: ReviewItem[]; needsSetup: boolean; error?: string }
   employees: TkEmployee[]; shifts: TkShift[]; photos: Record<string, string>
   thisMonday: string; today: string; now: string | null
   earliest: string  // oldest shift date loaded
@@ -174,6 +242,7 @@ export function TimesheetTab({ employees, shifts, photos, thisMonday, today, now
 
   return (
     <>
+      <ReviewList review={review} nameOf={nameOf} reload={async () => { setChanges({}); await reload() }} />
       <div style={card}>
         <h2 style={h2}>Today · {dateLabel(today)}</h2>
         <p style={{ color: C.tan, fontSize: '0.78rem', margin: '0 0 0.5rem' }}>Photos come from the iPad&apos;s front camera at each punch, so you can see who actually punched. Tap one to enlarge.</p>
@@ -312,7 +381,7 @@ export function TimesheetTab({ employees, shifts, photos, thisMonday, today, now
                   <div key={h.id} style={{ padding: '0.3rem 0', borderBottom: '1px solid rgba(166,120,90,0.15)' }}>
                     <div style={{ color: C.cream }}>
                       <b>{dateLabel(h.shop_date, { weekday: 'short', month: 'numeric', day: 'numeric' })}</b>
-                      {' · '}<span style={{ color: h.action === 'void' ? C.red : h.action === 'add' ? C.green : C.blue, fontWeight: 700 }}>{h.action === 'void' ? 'Voided' : h.action === 'add' ? 'Added' : 'Fixed'}</span>
+                      {' · '}<span style={{ color: h.action === 'void' ? C.red : h.action === 'add' ? C.green : C.blue, fontWeight: 700 }}>{h.action === 'void' ? 'Voided' : h.action === 'add' ? 'Added' : 'Fixed'}{h.source === 'kiosk' ? ' at kiosk by worker' : ''}</span>
                       {' · '}<span style={{ color: C.tan }}>{stamp(h.at)} MT</span>
                       {' — '}<span style={{ color: C.tan }}>{h.note}</span>
                     </div>

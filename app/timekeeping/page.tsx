@@ -17,7 +17,7 @@ import { Shift } from '@/lib/timekeeping'
 import { Schedule, TimeOffRequest, TkEmployee, ptoSummary } from '@/lib/timeclock'
 import { C, api, btn, card, h2 } from './shared'
 import { KioskClock } from './Clock'
-import { TimesheetTab } from './TimesheetTab'
+import { ReviewItem, TimesheetTab } from './TimesheetTab'
 import { ScheduleTab } from './ScheduleTab'
 import { PayrollTab } from './PayrollTab'
 import { PtoTab } from './PtoTab'
@@ -70,6 +70,9 @@ function Manager() {
 
   const [tab, setTab] = useState<Tab>('timesheet')
   const [data, setData] = useState<Data | null>(null)
+  // Missed punches the crew entered at the kiosk, waiting for a look. A failure
+  // here leaves the rest of the page alone.
+  const [review, setReview] = useState<{ items: ReviewItem[]; needsSetup: boolean; error?: string }>({ items: [], needsSetup: false })
   const [needLogin, setNeedLogin] = useState(false)
   const [error, setError] = useState('')
 
@@ -77,6 +80,8 @@ function Manager() {
     try {
       setData(await api<Data>('/api/timekeeping/data'))
       setNeedLogin(false); setError('')
+      try { setReview(await api<{ items: ReviewItem[]; needsSetup: boolean }>('/api/timekeeping/review')) }
+      catch (e) { setReview({ items: [], needsSetup: false, error: (e as Error).message || 'Couldn\'t load the review list.' }) }
     } catch (e) {
       if ((e as { status?: number }).status === 401) setNeedLogin(true)
       else setError((e as Error).message)
@@ -112,7 +117,7 @@ function Manager() {
   const freePto = (e: TkEmployee) => ptoSummary(e, data.shifts, data.requests, today, now ?? '00:00').free
   const tabs: { key: Tab; label: string }[] = [
     { key: 'clock', label: '⏱ Time Clock' },
-    { key: 'timesheet', label: '📋 Timesheets' },
+    { key: 'timesheet', label: `📋 Timesheets${review.items.length ? ` (${review.items.length} to review)` : ''}` },
     { key: 'schedule', label: `📅 Schedule${waiting ? ` (${waiting})` : ''}` },
     { key: 'payroll', label: '💵 Payroll' },
     { key: 'pto', label: '🌴 PTO' },
@@ -136,7 +141,7 @@ function Manager() {
       <main style={{ padding: '1rem 1.25rem 3rem', maxWidth: 1100, margin: '0 auto' }}>
         {error && <div style={{ color: C.red, marginBottom: '0.6rem' }}>{error}</div>}
         {tab === 'clock'     && <KioskClock onChange={reload} />}
-        {tab === 'timesheet' && <TimesheetTab employees={data.employees} shifts={data.shifts} photos={data.photos} thisMonday={thisMonday} today={today} now={now} earliest={data.shiftsFrom} reload={reload} />}
+        {tab === 'timesheet' && <TimesheetTab review={review} employees={data.employees} shifts={data.shifts} photos={data.photos} thisMonday={thisMonday} today={today} now={now} earliest={data.shiftsFrom} reload={reload} />}
         {tab === 'schedule'  && <ScheduleTab employees={data.employees} schedule={data.schedule} requests={data.requests} thisMonday={thisMonday} today={today} freePto={freePto} reload={reload} />}
         {tab === 'payroll'   && <PayrollTab employees={data.employees} shifts={data.shifts} requests={data.requests} thisMonday={thisMonday} today={today} now={now} earliest={data.shiftsFrom} />}
         {tab === 'pto'       && <PtoTab employees={data.employees} shifts={data.shifts} requests={data.requests} today={today} now={now} />}
