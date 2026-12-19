@@ -102,7 +102,7 @@ export default function KillDatePanel() {
   if (err) return <div style={{ ...CARD, color: C.red, fontSize: '0.85rem' }}>{err}</div>
   if (!p) return <div style={{ ...CARD, color: C.tan, fontSize: '0.85rem' }}>Working out projected kill dates…</div>
 
-  const moved = p.bookings.filter(b => !b.projected || b.projected !== b.requested)
+  const moved = p.bookings.filter(b => b.held_by !== 'too far out' && (!b.projected || b.projected !== b.requested))
   const noCard = p.bookings.filter(b => !b.card_in).length
   const crewSetting = p.settings.cut_hcw_lbs_per_week
   const vaSetting = p.settings.va_pack_lbs_per_week

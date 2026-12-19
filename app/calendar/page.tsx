@@ -26,7 +26,8 @@ const projDay = (iso: string) => new Date(iso + 'T12:00:00').toLocaleDateString(
 /** One short note for a booking's projected kill day; empty when it's on track with its cards in. */
 function killNote(p: KillProj): string {
   const parts: string[] = []
-  if (!p.projected) parts.push(`no kill day fits${p.held_by ? ` (${p.held_by})` : ''}`)
+  if (p.held_by === 'too far out') { /* past the modelled window: say nothing */ }
+  else if (!p.projected) parts.push(`no kill day fits${p.held_by ? ` (${p.held_by})` : ''}`)
   else if (p.projected !== p.requested) parts.push(`proj. ${projDay(p.projected)}${p.held_by ? ` (${p.held_by})` : ''}`)
   if (!p.card_in) parts.push('cut cards missing')
   return parts.join(', ')
