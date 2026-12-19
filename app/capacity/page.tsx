@@ -4,6 +4,7 @@ import Link from 'next/link'
 import type { CapacityResponse, CapacitySettings } from '@/app/api/capacity/route'
 import { isoDate } from '@/lib/dates'
 import { SPECIES_CLR, SPECIES_EMOJI } from '@/lib/cutSchedule'
+import KillDatePanel from './KillDatePanel'
 
 const C = {
   dark:       '#1A0A04',
@@ -547,6 +548,8 @@ export default function CapacityPage() {
             </div>
           </div>
         </div>
+
+        <KillDatePanel />
       </main>
 
       <footer style={{ background: 'var(--dark)', borderTop: '1px solid rgba(166,120,90,0.2)', padding: '0.5rem 2rem', textAlign: 'center', fontSize: '0.72rem', color: 'var(--light-brown)' }}>
