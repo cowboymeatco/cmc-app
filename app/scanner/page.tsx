@@ -183,6 +183,41 @@ interface ScanLine {
   barcode?:   string | null   // what the gun read — how Take out finds the exact package
 }
 
+/**
+ * What the cutting sheet still owes, given every scan in the session. A row
+ * whose cut key other rows share stays up until the whole group is covered
+ * (see the in-session list below for why). Pure, so the session card's
+ * ✓ Complete can run the same check off freshly fetched data instead of
+ * waiting for the open session's lists to load.
+ */
+function stillToPack(card: ExpectedCard | null, scans: ScanLine[]) {
+  const lines = card?.lines ?? []
+  const keysForPlu = new Map<string, string[]>()
+  for (const l of card?.links ?? []) {
+    const arr = keysForPlu.get(l.plu_number) ?? []
+    arr.push(l.cut_key)
+    keysForPlu.set(l.plu_number, arr)
+  }
+  const packed = new Map<string, number>()
+  for (const sc of scans) {
+    for (const key of keysForPlu.get(sc.plu_number) ?? []) packed.set(key, (packed.get(key) ?? 0) + 1)
+  }
+  const totals = new Map<string, number>()
+  for (const l of lines) totals.set(l.key, (totals.get(l.key) ?? 0) + 1)
+  const out: { line: ExpectedLine; of: number; done: number }[] = []
+  for (const l of lines) {
+    const of   = totals.get(l.key) ?? 1
+    const done = Math.min(packed.get(l.key) ?? 0, of)
+    if (done < of) out.push({ line: l, of, done })
+  }
+  return out
+}
+
+/** The still-owed rows as the pack-out prompt lists them. */
+function missingLabels(rows: ReturnType<typeof stillToPack>): string[] {
+  return rows.map(({ line, of, done }) => of > 1 ? `${line.label} (${done}/${of})` : line.label)
+}
+
 // Quarter-aware yield: response from /api/processing/yield when this session
 // shares a carcass half (same tag identifier) with other sessions.
 interface SharedYield {
@@ -1054,15 +1089,7 @@ export default function ScannerPage() {
   // packer read the specs. A key only one line wants behaves exactly as it
   // always has: packed, gone. A session started off a carcass tag pins one
   // card and removes the two-animal half of this entirely; see AnimalStart.
-  const remainingLines = useMemo(() => {
-    const out: { line: NonNullable<typeof expected>['lines'][number]; of: number; done: number }[] = []
-    for (const l of expected?.lines ?? []) {
-      const of   = keyTotals.get(l.key) ?? 1
-      const done = Math.min(packedByKey.get(l.key)?.pkgs ?? 0, of)
-      if (done < of) out.push({ line: l, of, done })
-    }
-    return out
-  }, [expected, packedByKey, keyTotals])
+  const remainingLines = useMemo(() => stillToPack(expected, sessionScans), [expected, sessionScans])
 
   // ── A scan the card never asked for ───────────────────────────────────────
   // A PLU that has been linked to a line, none of whose lines are on THIS
@@ -1589,7 +1616,7 @@ export default function ScannerPage() {
   async function updateSessionStatus(status: SessionStatus) {
     let notes: string | undefined
     if (FINISHED.includes(status) && !FINISHED.includes(currentStatus)) {
-      const missing = remainingLines.map(({ line, of, done }) => of > 1 ? `${line.label} (${done}/${of})` : line.label)
+      const missing = missingLabels(remainingLines)
       const prev = sessions.find(x => x.customer_name === customer && x.session_date === date)?.notes ?? ''
       const ok = await confirmPackOut(missing, prev)
       if (ok === false) return
@@ -1619,18 +1646,19 @@ export default function ScannerPage() {
   }
 
   async function quickStatus(s: SessionWithStats, status: SessionStatus) {
-    // The still-to-pack tally only exists inside an open session, so a card
-    // with a cutting sheet behind it is finished from in there, where the
-    // check above runs. Own stock and sheetless sessions finish from the card.
+    // A card with a cutting sheet behind it gets the same pack-out check as
+    // the in-session ✓ Complete. It used to stop with "open the session and
+    // press Complete there", which read as a dead end on the bench (AE,
+    // 2026-12-18, on a Burger card; Charlie: "Change the button"). Own stock
+    // and sheetless sessions still finish straight from the card.
     if (FINISHED.includes(status) && !FINISHED.includes(s.status as SessionStatus)) {
+      let card: ExpectedCard | null = null
       try {
         const r = await fetch(`/api/processing/expected?customer_name=${encodeURIComponent(s.customer_name)}&date=${s.session_date}`)
         const d = await r.json()
-        if (d?.found && Array.isArray(d.lines) && d.lines.length > 0) {
-          window.alert(`${s.customer_name} has a cutting sheet. Open the session and press ✓ Complete there so the pack list gets checked.`)
-          return
-        }
+        if (d?.found && Array.isArray(d.lines) && d.lines.length > 0) card = d as ExpectedCard
       } catch { /* the check is a safeguard, not a gate on a bad network */ }
+      if (card) { await finishFromCard(s, status, card); return }
     }
     await fetch('/api/processing/sessions', {
       method: 'PATCH', headers: { 'Content-Type': 'application/json' },
@@ -1638,6 +1666,43 @@ export default function ScannerPage() {
     })
     setSessions(prev => prev.map(x =>
       x.customer_name === s.customer_name && x.session_date === s.session_date ? { ...x, status } : x
+    ))
+  }
+
+  // The card's ✓ Complete for a session with a cutting sheet. Opens the
+  // session so the packer is looking at the list the question is about, then
+  // runs the pack-out check off a fresh read of the sheet and every scan in
+  // the session — not the open session's lists, which may still be loading
+  // and would read as "nothing owed". Cancel on the reason box leaves the
+  // session open in the status it had.
+  async function finishFromCard(s: SessionWithStats, status: SessionStatus, card: ExpectedCard) {
+    if (pluLoaded) await startSessionFromExisting(s.customer_name, s.session_date)
+    let scans: ScanLine[]
+    try {
+      const r = await fetch(`/api/boxes/scans?customer_name=${encodeURIComponent(s.customer_name)}&date=${s.session_date}`)
+      const d: unknown = await r.json()
+      if (!r.ok || !Array.isArray(d)) throw new Error('scans')
+      scans = d as ScanLine[]
+    } catch {
+      window.alert(`Couldn't read what has been packed for ${s.customer_name}. Check the connection and press ✓ Complete again.`)
+      return
+    }
+    const missing = missingLabels(stillToPack(card, scans))
+    const ok = await confirmPackOut(missing, s.notes ?? '')
+    if (ok === false) return
+    const notes = missing.length ? ok : undefined
+    const res = await fetch('/api/processing/sessions', {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ customer_name: s.customer_name, session_date: s.session_date, status, ...(notes !== undefined ? { notes } : {}) }),
+    }).catch(() => null)
+    if (!res?.ok) {
+      window.alert(`Couldn't mark ${s.customer_name} complete — check the connection and try again.`)
+      return
+    }
+    setCurrentStatus(status)
+    setSessions(prev => prev.map(x =>
+      x.customer_name === s.customer_name && x.session_date === s.session_date
+        ? { ...x, status, ...(notes !== undefined ? { notes } : {}) } : x
     ))
   }
 
