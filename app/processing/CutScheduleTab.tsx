@@ -13,8 +13,12 @@ import {
   calcScore, speciesColor, speciesIcon, portionBadge, cutDateByKey, hangAtCut, hangColor, autoDateBreaks, moveDayIntoDateOrder,
   carcassTotals, FUTURE_WINDOW_DEFAULT_DAYS, FUTURE_WINDOW_CHOICES, buildCarcassLinks, scannedCutDay,
   type CarcassAverages, avgLbsFor, moveItemToDay, layoutByWeight,
-  planSig, type SavedItem,
+  planSig, type SavedItem, type RackItem,
 } from '@/lib/cutSchedule'
+import {
+  type RackInputs, loadRackInputs, applyRacks, rackRows, liveUnitKeys,
+  RACK_LABEL, RACK_UNIT, RACK_COLOR, CURE_DAYS,
+} from '@/lib/smokeRacks'
 import { okToLeave, useUnsavedGuard } from '@/lib/unsavedGuard'
 import { isoDate, dateLabel, addDaysISO, mondayOfISO, daysBetweenISO } from '@/lib/dates'
 
@@ -366,6 +370,11 @@ export default function CutScheduleTab() {
   // Weeks the planner has explicitly opened or closed; anything untouched
   // follows the default below.
   const [weekOverride,   setWeekOverride]   = useState<Map<string, boolean>>(new Map())
+  // Smokehouse racks (lib/smokeRacks.ts): the ham/bacon pieces off the cut
+  // cards, and the pieces already marked Done. Null inputs = not loaded (or
+  // the read failed) — the schedule works without racks.
+  const [rackInputs,     setRackInputs]     = useState<RackInputs | null>(null)
+  const [rackDone,       setRackDone]       = useState<Set<string>>(new Set())
 
   const todayISO = isoDate()
 
@@ -531,14 +540,19 @@ export default function CutScheduleTab() {
       // many callers asked, and never more than one extra batch on the wire.
       do {
         pending.current = false
-        const { logs, apptMap, instrIds, instrByBuyer, saved, assignments, futureBookings, harvestDays, carcassLinks } = await loadScheduleData(isoDate())
+        const { logs, apptMap, instrIds, instrByBuyer, saved, assignments, futureBookings, harvestDays, carcassLinks, rackDone } = await loadScheduleData(isoDate())
         setLogs(logs)
         setAppts([...apptMap.values()])
         setAssignments(assignments)
         setCarcassLinks(carcassLinks)
         setFutureBookings(futureBookings)
         setHarvestDays(harvestDays)
-        setEntries(buildEntries(logs, apptMap, instrIds, saved, assignments, weightsRef.current, futureBookings, instrByBuyer))
+        const built = buildEntries(logs, apptMap, instrIds, saved, assignments, weightsRef.current, futureBookings, instrByBuyer)
+        setEntries(built)
+        setRackDone(rackDone)
+        // The rack pieces ride behind the plan: a miss leaves the racks off,
+        // never the schedule.
+        loadRackInputs(built).then(setRackInputs)
         loadedSig.current = planSig(saved, isoDate())
         setDirty(false)
         setLoadError(false)
@@ -555,6 +569,24 @@ export default function CutScheduleTab() {
   }, [loadOffRail])
 
   useEffect(() => { loadAll() }, [loadAll])
+
+  // Keep the rack cards in step with the plan. Moving a carcass to another day
+  // moves the day its hams and bacons come out of cure, so the racks are
+  // rebuilt after every change. Not an edit: it adds nothing to save unless a
+  // person then moves a rack. syncRacks hands back the same array when nothing
+  // changed, which is what stops this from looping.
+  useEffect(() => {
+    if (!rackInputs) return
+    setEntries(prev => applyRacks(prev, rackInputs, rackDone))
+  }, [entries, rackInputs, rackDone])
+
+  // Done on a rack: its pieces are smoked and packed. They're remembered in
+  // the plan so they never come back, and the slot goes. Saved with the plan.
+  const handleRackDone = (item: RackItem) => {
+    const keys = item.content?.units.map(u => u.key) ?? []
+    setRackDone(prev => new Set([...prev, ...keys]))
+    edit(prev => prev.filter(e => e.key !== item.key).map((e, i) => ({ ...e, rank: i + 1 })))
+  }
 
   // Open the assign modal for the carcass row's whole producer group. A company
   // dropping several hogs books ONE appointment per buyer, so scoping the modal
@@ -879,13 +911,17 @@ export default function CutScheduleTab() {
       // Writing the unplaced ones too would put a few hundred dead rows in the
       // table on every save and tell us nothing we can't re-derive.
       const placedDates = cutDateByKey(entries)
-      const toSave = entries.filter(e => e.type !== 'future' || placedDates.get(e.key))
+      const toSave = entries.filter((e): e is Exclude<ListItem, RackItem> =>
+        e.type !== 'rack' && (e.type !== 'future' || placedDates.get(e.key) !== undefined))
+      // Rack slots with a day, plus the Done list. Done marks for pieces that
+      // no longer exist (cut too long ago) are let go here.
+      const racksToSave = rackRows(entries, rackDone, rackInputs ? liveUnitKeys(entries, rackInputs) : null, entries.length + 1)
       const res = await fetch('/api/cut-schedule', {
         method:  'POST',
         headers: { 'Content-Type': 'application/json' },
         body:    JSON.stringify({
           schedule_date: todayISO,
-          items: toSave.map(e => e.type === 'break'
+          items: [...toSave.map(e => e.type === 'break'
             ? {
                 kind:                    'break' as const,
                 appointment_id:          null,
@@ -915,7 +951,7 @@ export default function CutScheduleTab() {
                 locked:                  e.locked,
                 notes:                   e.entry_notes,
                 break_date:              null,
-              }),
+              }), ...racksToSave],
         }),
       })
       const d = await res.json().catch(() => null) as { error?: string; items?: SavedItem[] } | null
@@ -967,7 +1003,11 @@ export default function CutScheduleTab() {
   // above it is still sitting in the rail waiting to be dragged onto a day.
   const futures       = entries.filter((e): e is FutureItem => e.type === 'future')
   const unplacedFuture = futures.filter(e => !cutDates.get(e.key))
-  const noDayKeys     = new Set([...noDay, ...unplacedFuture].map(e => e.key))
+  // Smokehouse racks: filled ones only (a slot waits for its pieces to load).
+  // An unplaced rack sits in the rail like a carcass with no day.
+  const racks          = entries.filter((e): e is RackItem => e.type === 'rack' && !!e.content)
+  const unplacedRacks  = racks.filter(e => !cutDates.get(e.key))
+  const noDayKeys     = new Set([...noDay, ...unplacedFuture, ...unplacedRacks].map(e => e.key))
 
   // ── Harvest days ──────────────────────────────────────────────────────────────
   // The plan lists cutting days, so the days it skips read as idle when they're
@@ -1350,6 +1390,7 @@ export default function CutScheduleTab() {
           onDropToRail={handleDropToRail}
           onLayout={handleLayout}
           layoutBusy={layoutBusy}
+          onRackDone={handleRackDone}
         />
       )}
 
@@ -1401,6 +1442,9 @@ export default function CutScheduleTab() {
                   ids = new Set<string>()
                 } else if (e.type === 'future') {
                   future++
+                } else if (e.type === 'rack') {
+                  // A rack is pounds of work on the day, not an animal.
+                  lbs += e.content?.lbs ?? 0
                 } else if (!ids.has(e.harvest_log_id)) {
                   ids.add(e.harvest_log_id)
                   if (e.hot_carcass_weight_lbs != null) lbs += e.hot_carcass_weight_lbs
@@ -1519,6 +1563,81 @@ export default function CutScheduleTab() {
                     </button>
                   </div>
                   </Fragment>
+                )
+              }
+
+              // ── Smokehouse rack ────────────────────────────────────────────────
+              // Hams or bacons out of cure, to smoke and pack on this day. Sits
+              // in the day like a carcass and drags like one; Done takes it off
+              // for good once the rack is through the house.
+              if (entry.type === 'rack') {
+                const c = entry.content
+                const rDay = cutDates.get(entry.key)
+                const early = !!c && !!rDay && rDay < c.ready
+                const clr = RACK_COLOR[entry.group]
+                return (
+                  <div
+                    key={entry.key}
+                    draggable
+                    onDragStart={() => handleDragStart(entry.key)}
+                    onDragOver={e  => handleDragOver(e, entry.key)}
+                    onDrop={() => handleDrop(entry.key)}
+                    onDragEnd={handleDragEnd}
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: '24px 30px minmax(190px, 1fr) auto auto',
+                      gap: '0.5rem', alignItems: 'center',
+                      background: C.dark,
+                      border: `1px solid ${isOver ? C.amber : early ? 'rgba(245,158,11,0.55)' : 'rgba(166,120,90,0.25)'}`,
+                      borderLeft: `4px solid ${clr}`,
+                      borderRadius: 4, padding: '0.5rem 0.75rem',
+                      opacity: isDragging ? 0.4 : 1, cursor: 'grab',
+                      transition: 'border-color 0.1s, opacity 0.15s',
+                      boxShadow: isOver ? `0 0 0 2px ${C.amber}44` : 'none',
+                    }}
+                  >
+                    <span style={{ color: C.medBrown, fontSize: '1rem', userSelect: 'none', textAlign: 'center' }}>⠿</span>
+                    <span style={{ textAlign: 'center', fontSize: '1rem' }}>🔥</span>
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ display: 'flex', alignItems: 'baseline', gap: '0.45rem', minWidth: 0 }}>
+                        <span style={{ fontWeight: 700, fontSize: '0.87rem', color: C.cream, whiteSpace: 'nowrap' }}>
+                          {RACK_LABEL[entry.group]}{c ? ` ${c.num}` : ''}
+                        </span>
+                        {c && (
+                          <span style={{ fontSize: '0.75rem', color: C.tan, whiteSpace: 'nowrap' }}>
+                            {c.slots} of {c.capacity} {RACK_UNIT[entry.group]} · ~{c.lbs} lb
+                          </span>
+                        )}
+                      </div>
+                      <div
+                        style={{ fontSize: '0.68rem', color: early ? C.amber : C.lightBrown, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
+                        title={c ? c.units.map(u => `${u.customer || 'Unnamed'}${u.carcass_tag ? ` (tag ${u.carcass_tag})` : ''}: ${Object.entries(u.products).map(([p, n]) => `${n} ${p}`).join(', ')} — cut ${u.cut_day}${u.cut_planned ? ' (planned)' : ''}`).join('\n') : undefined}
+                      >
+                        {!c ? 'Loading the pieces…'
+                          : <>
+                              {early ? `⚠ not out of cure until ${dateLabel(c.ready, { month: 'short', day: 'numeric' })}` : c.ready <= todayISO ? `Out of cure since ${dateLabel(c.ready, { month: 'short', day: 'numeric' })}` : `Out of cure ${dateLabel(c.ready, { month: 'short', day: 'numeric' })}`}
+                              {' · '}{c.customers.slice(0, 3).join(', ')}{c.customers.length > 3 ? ` +${c.customers.length - 3}` : ''}
+                              {entry.carried_from && ` · still here from ${dateLabel(entry.carried_from, { weekday: 'short', month: 'numeric', day: 'numeric' })}`}
+                            </>}
+                      </div>
+                    </div>
+                    <span style={{ fontSize: '0.66rem', color: C.lightBrown, whiteSpace: 'nowrap' }}>
+                      {c ? Object.entries(c.products).map(([p, n]) => `${n} ${p}`).join(' · ') : ''}
+                    </span>
+                    <button
+                      onClick={() => handleRackDone(entry)}
+                      onDragStart={e => e.stopPropagation()}
+                      disabled={!c}
+                      title="Smoked and packed — takes this rack off the schedule for good. Save to keep it."
+                      style={{
+                        background: 'rgba(76,175,80,0.12)', color: C.green, border: '1px solid rgba(76,175,80,0.45)',
+                        borderRadius: 4, padding: '0.25rem 0.6rem', fontSize: '0.75rem', fontWeight: 700,
+                        cursor: c ? 'pointer' : 'default', whiteSpace: 'nowrap',
+                      }}
+                    >
+                      Done ✓
+                    </button>
+                  </div>
                 )
               }
 
@@ -2157,7 +2276,7 @@ export default function CutScheduleTab() {
         whatever the last day break happened to be (Charlie, 2026-08-05). Drag
         one onto a row to slot it into that day; drag a scheduled row back here
         to take its day away again. */}
-    {!loading && !showPast && view === 'list' && (carcasses.length > 0 || futureBookings.length > 0) && (
+    {!loading && !showPast && view === 'list' && (carcasses.length > 0 || futureBookings.length > 0 || racks.length > 0) && (
       <aside
         onDragOver={e => { e.preventDefault(); setDragOver('__rail__') }}
         onDrop={handleDropToRail}
@@ -2254,6 +2373,66 @@ export default function CutScheduleTab() {
               ))}
             </div>
           </>
+        )}
+
+        {/* ── Smokehouse racks with no day ──────────────────────────────────────
+            Cured hams and bacons, a rack at a time, oldest out of cure first.
+            Drag one onto a day like a carcass to set the day it gets smoked and
+            packed. */}
+        {unplacedRacks.length > 0 && (
+          <div style={{ marginTop: '1rem', paddingTop: '0.85rem', borderTop: '1px solid rgba(166,120,90,0.2)' }}>
+            <div style={{
+              fontSize: '0.66rem', fontWeight: 700, letterSpacing: '0.09em', textTransform: 'uppercase',
+              color: C.amber, marginBottom: '0.35rem',
+            }}>
+              🔥 Smokehouse racks
+            </div>
+            <p style={{ fontSize: '0.68rem', color: C.lightBrown, lineHeight: 1.45, margin: '0 0 0.6rem' }}>
+              Hams and bacons off the cut cards, ready {CURE_DAYS.bacon} days (bacon) or {CURE_DAYS.ham} days (hams) after the cut.
+              Drag a rack onto the day you want it smoked and packed.
+            </p>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
+              {unplacedRacks
+                .slice()
+                .sort((a, b) => (a.content?.ready ?? '').localeCompare(b.content?.ready ?? '') || a.group.localeCompare(b.group))
+                .map(r => {
+                  const c = r.content!
+                  return (
+                    <div
+                      key={r.key}
+                      draggable
+                      onDragStart={() => handleDragStart(r.key)}
+                      onDragEnd={handleDragEnd}
+                      title={c.units.map(u => `${u.customer || 'Unnamed'}${u.carcass_tag ? ` (tag ${u.carcass_tag})` : ''}: ${Object.entries(u.products).map(([p, n]) => `${n} ${p}`).join(', ')} — cut ${u.cut_day}${u.cut_planned ? ' (planned)' : ''}`).join('\n')}
+                      style={{
+                        background: C.dark,
+                        border: '1px solid rgba(245,158,11,0.3)',
+                        borderLeft: `4px solid ${RACK_COLOR[r.group]}`,
+                        borderRadius: 4, padding: '0.45rem 0.55rem',
+                        cursor: 'grab', opacity: dragging === r.key ? 0.4 : 1,
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'baseline', gap: '0.35rem', minWidth: 0 }}>
+                        <span style={{ color: C.medBrown, fontSize: '0.8rem', userSelect: 'none' }}>⠿</span>
+                        <span style={{ fontWeight: 700, fontSize: '0.78rem', color: C.cream, whiteSpace: 'nowrap' }}>
+                          🔥 {RACK_LABEL[r.group]} {c.num}
+                        </span>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'baseline', gap: '0.4rem', marginTop: 3, fontSize: '0.66rem', flexWrap: 'wrap' }}>
+                        <span style={{ color: C.tan, fontWeight: 700 }}>{c.slots}/{c.capacity} {RACK_UNIT[r.group]}</span>
+                        <span style={{ color: C.lightBrown }}>~{c.lbs}lb</span>
+                        <span style={{ color: c.ready <= todayISO ? C.green : C.lightBrown, fontWeight: 700 }}>
+                          {c.ready <= todayISO ? 'ready now' : `ready ${dateLabel(c.ready, { month: 'numeric', day: 'numeric' })}`}
+                        </span>
+                      </div>
+                      <div style={{ fontSize: '0.64rem', color: C.lightBrown, marginTop: 2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        {c.customers.slice(0, 3).join(', ')}{c.customers.length > 3 ? ` +${c.customers.length - 3}` : ''}
+                      </div>
+                    </div>
+                  )
+                })}
+            </div>
+          </div>
         )}
 
         {/* ── Upcoming bookings — booked, not harvested yet ──────────────────────

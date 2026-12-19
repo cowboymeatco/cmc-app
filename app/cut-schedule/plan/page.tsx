@@ -22,8 +22,11 @@ import {
   moveItemToDay, moveDayIntoDateOrder, dayLoads, avgLbsFor, rowLbs, hangAtCut, hangColor,
   speciesColor, speciesIcon, portionBadge, nextCuttingDayISO,
   type ListItem, type ScheduleEntry, type BreakItem, type FutureItem,
-  type SavedItem, type CarcassAverages, type HarvestDay,
+  type SavedItem, type CarcassAverages, type HarvestDay, type RackItem,
 } from '@/lib/cutSchedule'
+import {
+  type RackInputs, loadRackInputs, applyRacks, rackRows, liveUnitKeys, RACK_LABEL, RACK_UNIT, RACK_COLOR,
+} from '@/lib/smokeRacks'
 import { isoDate, dateLabel, dayOfWeekISO } from '@/lib/dates'
 
 const C = {
@@ -126,11 +129,14 @@ function removeDay(list: ListItem[], breakKey: string): ListItem[] {
   return fromSections(secs)
 }
 
-/** Same rows the desktop planner writes (CutScheduleTab handleSave). */
-function toSaveItems(entries: ListItem[]) {
+/** Same rows the desktop planner writes (CutScheduleTab handleSave). Smoke
+ *  racks go through lib/smokeRacks rackRows, Done list included, so a save
+ *  from the phone never drops them. */
+function toSaveItems(entries: ListItem[], rackDone: Set<string>, rackInputs: RackInputs | null) {
   const placed = cutDateByKey(entries)
-  return entries
-    .filter(e => e.type !== 'future' || placed.get(e.key))
+  const racks  = rackRows(entries, rackDone, rackInputs ? liveUnitKeys(entries, rackInputs) : null, entries.length + 1)
+  return [...entries
+    .filter((e): e is Exclude<ListItem, RackItem> => e.type !== 'rack' && (e.type !== 'future' || placed.get(e.key) !== undefined))
     .map(e => e.type === 'break'
       ? {
           kind: 'break' as const, appointment_id: null, appointment_customer_id: null,
@@ -146,7 +152,7 @@ function toSaveItems(entries: ListItem[]) {
           kind: 'carcass' as const, appointment_id: e.appointment_id,
           appointment_customer_id: e.appointment_customer_id,
           manual_rank: e.rank, locked: e.locked, notes: e.entry_notes, break_date: null,
-        })
+        }), ...racks]
 }
 
 const shortDay = (iso: string) => dateLabel(iso, { weekday: 'short', month: 'numeric', day: 'numeric' })
@@ -171,6 +177,10 @@ export default function CutPlanPage() {
   const [pileOpen,    setPileOpen]    = useState(true)
 
   const loadedSig = useRef('')
+  // Smokehouse racks (lib/smokeRacks.ts). The phone moves a placed rack like
+  // any row; placing a new one is the desktop rail's job.
+  const [rackInputs, setRackInputs] = useState<RackInputs | null>(null)
+  const [rackDone,   setRackDone]   = useState<Set<string>>(new Set())
   const inFlight  = useRef(false)
   const dirtyRef  = useRef(false)
   useEffect(() => { dirtyRef.current = dirty }, [dirty])
@@ -182,7 +192,10 @@ export default function CutPlanPage() {
       const today = isoDate()
       const d = await loadScheduleData(today)
       // Bookings go in so placeholders already placed on a day survive a save.
-      setEntries(buildEntries(d.logs, d.apptMap, d.instrIds, d.saved, d.assignments, DEFAULT_WEIGHTS, d.futureBookings, d.instrByBuyer))
+      const built = buildEntries(d.logs, d.apptMap, d.instrIds, d.saved, d.assignments, DEFAULT_WEIGHTS, d.futureBookings, d.instrByBuyer)
+      setEntries(built)
+      setRackDone(d.rackDone)
+      loadRackInputs(built).then(setRackInputs)
       setHarvestDays(d.harvestDays)
       setPlanDate(d.saved[0]?.schedule_date ?? null)
       loadedSig.current = planSig(d.saved, today)
@@ -197,6 +210,13 @@ export default function CutPlanPage() {
   }, [])
 
   useEffect(() => { load() }, [load])
+
+  // Racks follow the plan: moving a carcass moves the day its hams and bacons
+  // come out of cure. Same array back when nothing changed, so no loop.
+  useEffect(() => {
+    if (!rackInputs) return
+    setEntries(prev => applyRacks(prev, rackInputs, rackDone))
+  }, [entries, rackInputs, rackDone])
 
   // Two small reads for the pounds-per-day bar. A miss falls back quietly.
   useEffect(() => {
@@ -299,7 +319,7 @@ export default function CutPlanPage() {
       const res = await fetch('/api/cut-schedule', {
         method:  'POST',
         headers: { 'Content-Type': 'application/json' },
-        body:    JSON.stringify({ schedule_date: isoDate(), items: toSaveItems(entries) }),
+        body:    JSON.stringify({ schedule_date: isoDate(), items: toSaveItems(entries, rackDone, rackInputs) }),
       })
       if (!res.ok) {
         const d = await res.json().catch(() => ({}))
@@ -584,6 +604,22 @@ function UnitList({ units, date, onOpen }: { units: ListItem[][]; date: string; 
 
 function UnitCard({ unit, date, onOpen }: { unit: ListItem[]; date: string; onOpen: () => void }) {
   const first = unit[0]
+  if (first.type === 'rack') {
+    const c = first.content
+    return (
+      <button onClick={onOpen} style={{
+        ...card, display: 'block', width: '100%', textAlign: 'left', cursor: 'pointer', color: C.cream,
+        padding: '0.6rem 0.75rem', borderLeft: `5px solid ${RACK_COLOR[first.group]}`,
+      }}>
+        <div style={{ fontWeight: 700, fontSize: '0.92rem' }}>🔥 {RACK_LABEL[first.group]}{c ? ` ${c.num}` : ''}</div>
+        <div style={{ fontSize: '0.75rem', color: date && c && date < c.ready ? C.amber : C.lightBrown, marginTop: 2 }}>
+          {c
+            ? <>{c.slots} of {c.capacity} {RACK_UNIT[first.group]} · ~{c.lbs} lb · {date && date < c.ready ? '⚠ ' : ''}out of cure {shortDay(c.ready)}</>
+            : 'Loading the pieces…'}
+        </div>
+      </button>
+    )
+  }
   if (first.type === 'future') {
     const f = first as FutureItem
     return (
@@ -682,7 +718,8 @@ function UnitSheet(props: {
   const first = unit[0]
   const isCarcass = first.type === 'carcass'
   const e = isCarcass ? (first as ScheduleEntry) : null
-  const f = !isCarcass ? (first as FutureItem) : null
+  const f = first.type === 'future' ? first : null
+  const r = first.type === 'rack' ? first : null
 
   const moveAndClose = (fn: () => void) => { fn(); onClose() }
 
@@ -692,12 +729,14 @@ function UnitSheet(props: {
       title={
         <>
           <div style={{ fontWeight: 700, fontSize: '1.02rem' }}>
-            {e ? (unit as ScheduleEntry[]).map(r => r.customer_name).join(' / ') : f!.source || 'Booking'}
+            {e ? (unit as ScheduleEntry[]).map(x => x.customer_name).join(' / ') : r ? `🔥 ${RACK_LABEL[r.group]}${r.content ? ` ${r.content.num}` : ''}` : f?.source || 'Booking'}
           </div>
           <div style={{ fontSize: '0.75rem', color: C.lightBrown, marginTop: 2 }}>
             {e
               ? <>{speciesIcon(e.species)} {e.species}{e.carcass_tag ? ` · tag ${e.carcass_tag}` : ''} · killed {shortDay(e.harvest_date)} · {e.days_hanging}d hanging</>
-              : <>{speciesIcon(f!.species)} {f!.species} · {f!.seq} of {f!.head_count} · kills {shortDay(f!.harvest_date)}</>}
+              : r
+              ? <>{r.content ? `${r.content.slots} of ${r.content.capacity} ${RACK_UNIT[r.group]} · out of cure ${shortDay(r.content.ready)} · ${r.content.customers.join(', ')}` : 'Loading the pieces…'}</>
+              : f ? <>{speciesIcon(f.species)} {f.species} · {f.seq} of {f.head_count} · kills {shortDay(f.harvest_date)}</> : null}
           </div>
           <div style={{ fontSize: '0.75rem', color: C.amber, marginTop: 2, fontWeight: 700 }}>
             Now: {currentDate ? dateLabel(currentDate) : 'No cut day'}
