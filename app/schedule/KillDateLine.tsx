@@ -37,6 +37,7 @@ export default function KillDateLine({ appointmentId }: { appointmentId: string 
 
   const moved = p.projected && p.projected !== p.requested
   const color = !p.projected ? '#f08080' : moved ? '#f0c040' : '#6dbf6d'
+  if (p.held_by === 'too far out') return <div style={{ fontSize: '0.72rem', marginTop: '0.35rem', color: 'var(--tan)' }}>Too far out to project a kill date yet</div>
   const main = !p.projected
     ? `No kill day fits in the next 6 months${p.held_by ? `, held by ${p.held_by}` : ''}`
     : moved

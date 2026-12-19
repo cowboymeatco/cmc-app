@@ -115,7 +115,7 @@ export interface BookingOut {
   requested:   string
   projected:   string | null   // null = no kill day fits inside the horizon
   cut_date:    string | null   // first projected cut day
-  held_by:     Check | 'over capacity' | null
+  held_by:     Check | 'over capacity' | 'too far out' | null
   reasons:     Check[]         // every check that failed on the booked day
   slip_days:   number | null
   card_in:     boolean
@@ -143,7 +143,7 @@ export interface Projection {
   weeks:    WeekLoad[]
 }
 
-const HORIZON = 240   // days modelled ahead
+const HORIZON = 450   // days modelled ahead (bookings run into next fall)
 const SEARCH  = 180   // how far past the booked day a booking may slide
 
 export function resolveSettings(row: Record<string, unknown> | null | undefined): KillDateSettings {
@@ -371,6 +371,12 @@ export function projectKillDates(input: {
       if (reasons.length === 0) { placed = { k, cuts, vaWeeks }; break }
     }
 
+    if (!placed && candidates.length === 0) {
+      // Booked past the modelled window: no projection, and not a capacity problem.
+      out.push({ id: b.id, label: b.label, species: b.species, head: b.head, requested: b.requested, projected: null, cut_date: null,
+        held_by: 'too far out', reasons: [], slip_days: null, card_in: b.card_in, oversize })
+      continue
+    }
     if (!placed) {
       // Nothing fits: name the step that stopped it most often, not just the
       // booked day's.
