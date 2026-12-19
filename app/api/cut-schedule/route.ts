@@ -42,7 +42,7 @@ export async function POST(req: NextRequest) {
   const { schedule_date, items } = body as {
     schedule_date: string
     items: Array<{
-      kind?: 'carcass' | 'break' | 'future'
+      kind?: 'carcass' | 'break' | 'future' | 'rack'
       appointment_id: string | null
       appointment_customer_id: string | null
       manual_rank: number
@@ -53,6 +53,10 @@ export async function POST(req: NextRequest) {
       // appointment_id, which on a carcass row holds a harvest_log id.
       future_appointment_id?: string | null
       future_seq?: number | null
+      // Only on 'rack' rows (a smokehouse rack slot, or the Done list).
+      rack_group?: string | null
+      rack_seq?: number | null
+      rack_done?: string[] | null
     }>
   }
 
@@ -73,6 +77,7 @@ export async function POST(req: NextRequest) {
   const rows = items.map(item => {
     const kind = item.kind ?? 'carcass'
     const isFuture = kind === 'future'
+    const isRack   = kind === 'rack'
     return {
       schedule_date,
       kind,
@@ -86,6 +91,11 @@ export async function POST(req: NextRequest) {
       // and neither on any other, so don't let a stray field through.
       future_appointment_id: isFuture ? (item.future_appointment_id ?? null) : null,
       future_seq:            isFuture ? (item.future_seq ?? null)            : null,
+      // Same idea for racks: the table's rack-shape CHECK wants a group of
+      // 'ham' or 'bacon' on a rack row and nothing on any other.
+      rack_group: isRack ? (item.rack_group ?? null) : null,
+      rack_seq:   isRack ? (item.rack_seq ?? null)   : null,
+      rack_done:  isRack && Array.isArray(item.rack_done) ? item.rack_done.map(String) : null,
     }
   })
 

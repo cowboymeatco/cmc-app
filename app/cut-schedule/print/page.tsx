@@ -21,6 +21,7 @@ import {
   portionBadge, hangAtCut,
 } from '@/lib/cutSchedule'
 import { isoDate, dateLabel } from '@/lib/dates'
+import { loadRackInputs, applyRacks, RACK_LABEL, RACK_UNIT } from '@/lib/smokeRacks'
 
 // When the sheet came off the printer, on the shop clock — the plan moves
 // through the day, and the crew should know which version they're holding.
@@ -94,8 +95,9 @@ export default function CutSchedulePrintPage({ searchParams }: { searchParams: P
   // Fetch and fold the plan; the callers below decide what to do with it.
   const fetchPlan = useCallback(async () => {
     const today = isoDate()
-    const { logs, apptMap, instrIds, instrByBuyer, saved, assignments, harvestDays } = await loadScheduleData(today)
-    const list = buildEntries(logs, apptMap, instrIds, saved, assignments, DEFAULT_WEIGHTS, [], instrByBuyer)
+    const { logs, apptMap, instrIds, instrByBuyer, saved, assignments, harvestDays, rackDone } = await loadScheduleData(today)
+    const built = buildEntries(logs, apptMap, instrIds, saved, assignments, DEFAULT_WEIGHTS, [], instrByBuyer)
+    const list = applyRacks(built, await loadRackInputs(built), rackDone)
     return { sections: buildCrewSections(list, harvestDays, today), planDate: saved[0]?.schedule_date ?? null }
   }, [])
 
@@ -271,6 +273,20 @@ export default function CutSchedulePrintPage({ searchParams }: { searchParams: P
                           </tr>
                         )
                       })}
+                      {/* Smokehouse racks on this day, after the cutting. */}
+                      {sec.racks.map(r => r.content && (
+                        <tr key={r.key}>
+                          <td className="no">🔥</td>
+                          <td className="box"><span className="tick" /></td>
+                          <td className="cust" colSpan={4}>
+                            <strong>{RACK_LABEL[r.group]} {r.content.num}</strong> — smoke and pack {r.content.slots} {RACK_UNIT[r.group]}
+                            ({Object.entries(r.content.products).map(([p, n]) => `${n} ${p}`).join(', ')})
+                            <div>{r.content.customers.join(', ')}</div>
+                          </td>
+                          <td className="num">~{r.content.lbs}</td>
+                          <td colSpan={4} />
+                        </tr>
+                      ))}
                     </tbody>
                   </table>
                 </section>
