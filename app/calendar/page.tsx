@@ -21,6 +21,16 @@ interface CalEvent {
   // a morning the cook ran into rather than the day it was lit.
   startsAt?: string; endsAt?: string; nights?: number; carriedIn?: boolean
 }
+interface KillProj { id: string; requested: string; projected: string | null; held_by: string | null; card_in: boolean }
+const projDay = (iso: string) => new Date(iso + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+/** One short note for a booking's projected kill day; empty when it's on track with its cards in. */
+function killNote(p: KillProj): string {
+  const parts: string[] = []
+  if (!p.projected) parts.push(`no kill day fits${p.held_by ? ` (${p.held_by})` : ''}`)
+  else if (p.projected !== p.requested) parts.push(`proj. ${projDay(p.projected)}${p.held_by ? ` (${p.held_by})` : ''}`)
+  if (!p.card_in) parts.push('cut cards missing')
+  return parts.join(', ')
+}
 // When the kiosk last managed to import a cook cycle. Null on a database with
 // no cooks at all.
 interface SmokehouseFeed { lastCookAt: string | null; lastImportAt: string | null }
@@ -92,6 +102,15 @@ export default function MasterCalendar() {
   const [feed, setFeed] = useState<SmokehouseFeed | null>(null)
   const [loading, setLoading] = useState(true)
   const [err, setErr] = useState('')
+  // Projected kill day per booking (lib/killDate.ts), keyed by appointment id.
+  // Staff only. A miss here leaves the calendar as it was.
+  const [proj, setProj] = useState<Map<string, KillProj>>(new Map())
+  useEffect(() => {
+    fetch('/api/kill-dates').then(r => r.json()).then(d => {
+      if (!Array.isArray(d?.bookings)) return
+      setProj(new Map((d.bookings as KillProj[]).map(b => [b.id, b])))
+    }).catch(() => {})
+  }, [])
 
   // The date range to fetch + render, per view.
   const { rangeFrom, rangeTo } = useMemo(() => {
@@ -123,13 +142,26 @@ export default function MasterCalendar() {
 
   const byDay = useMemo(() => {
     const m = new Map<string, CalEvent[]>()
+    // Harvest bookings get their projected kill day: a note on the booked day,
+    // and a dashed "projected" copy on the day it moves to.
+    const withProj: CalEvent[] = []
     for (const e of events) {
+      const p = e.lane === 'harvest' && e.id.startsWith('appt-') ? proj.get(e.id.slice(5)) : undefined
+      if (!p) { withProj.push(e); continue }
+      const note = killNote(p)
+      withProj.push(note ? { ...e, subtitle: [e.subtitle, note].filter(Boolean).join(' · ') } : e)
+      if (p.projected && p.projected !== p.requested && p.projected >= rangeFrom && p.projected <= rangeTo) {
+        withProj.push({ ...e, id: `${e.id}-proj`, date: p.projected, planned: true,
+          title: `⏩ ${e.title}`, subtitle: `projected, booked ${projDay(p.requested)}${p.held_by ? `, held by ${p.held_by}` : ''}` })
+      }
+    }
+    for (const e of withProj) {
       if (!active.has(e.lane)) continue
       if (!m.has(e.date)) m.set(e.date, [])
       m.get(e.date)!.push(e)
     }
     return m
-  }, [events, active])
+  }, [events, proj, rangeFrom, rangeTo, active])
 
   // per-lane counts over the whole loaded range (drives the filter chips)
   const laneCounts = useMemo(() => {

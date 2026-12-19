@@ -266,7 +266,9 @@ export async function POST(req: NextRequest) {
     if (allSidesScanned(siblings ?? [])) {
       const { data: pulled } = await supabaseAdmin
         .from('harvest_log')
-        .update({ status: 'cut' })
+        // cut_at: when the carcass left the rail. The kill-date model's hang
+        // times come from this going forward (it was never filled before).
+        .update({ status: 'cut', cut_at: new Date().toISOString() })
         .eq('id', linked_harvest_id)
         .eq('status', 'chilling')
         .select('id')
@@ -319,7 +321,7 @@ export async function DELETE(req: NextRequest) {
     if (!allSidesScanned(siblings ?? [])) {
       await supabaseAdmin
         .from('harvest_log')
-        .update({ status: 'chilling' })
+        .update({ status: 'chilling', cut_at: null })
         .eq('id', row.linked_harvest_id)
         .eq('status', 'cut')
     }

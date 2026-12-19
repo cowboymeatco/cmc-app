@@ -8,6 +8,7 @@ import BookedDollars from './BookedDollars'
 import BilledBadge, { useBilling, shopToday } from '@/app/components/BilledBadge'
 import QboPicker from './QboPicker'
 import MoveHeadPanel from './MoveHeadPanel'
+import KillDateLine from './KillDateLine'
 
 const SPECIES  = ['Beef', 'Hog', 'Lamb', 'Goat']
 const PORTIONS = ['Whole', 'Half', 'Quarter']
@@ -981,6 +982,7 @@ function CalendarView({
                       </span>
                       {a.booking_no && <span title="Booking number. Type it on the QuickBooks invoice to tie the two together." style={{ fontSize: '0.68rem', color: 'var(--tan)', marginLeft: '0.5rem' }}>{a.booking_no}</span>}
                     </div>
+                    <KillDateLine appointmentId={a.id} />
                   </div>
                 ))}
               </div>
