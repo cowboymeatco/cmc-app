@@ -1031,7 +1031,12 @@ export function buildPackList(d: any, species: string): PackRow[] {
     // on the smokehouse job when it runs, not on paper (Charlie, 2026-11-29).
     filteredPrs.push({ cut: 'Orders', spec: 'See value-add page', printOnly: true })
     // The products still go to the bench as write-in lines it can tick off.
-    smokeRows.forEach(([l, v]) => filteredPrs.push({ cut: l, spec: v, writeIn: true, benchOnly: true, addon: 'smokehouse' }))
+    // Pounds ordered ride along for the yield check (lib/addonCheck.ts);
+    // jerky by the round has none.
+    smokeRows.forEach(([l, v]) => {
+      const lbs = Number(/(\d+(?:\.\d+)?)\s*lbs?\b/i.exec(v)?.[1]) || 0
+      filteredPrs.push({ cut: l, spec: v, writeIn: true, benchOnly: true, addon: 'smokehouse', ...(lbs > 0 ? { orderedLbs: lbs } : {}) })
+    })
     // Trim and round held back for the smokehouse, by source — jerky's pounds
     // come off the round, not the trim (Charlie, 2026-11-29).
     smokehouseSourceRows(d.smokehouse, d, isBeef)

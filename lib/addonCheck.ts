@@ -22,6 +22,23 @@
 
 export const ADDON_PACKED_SHARE = 0.9
 
+// Smokehouse products made from the customer's own trim: packed pounds as a
+// share of the pre-weight ordered on the card. Proposed off past box scans
+// (addon-check/report.md) and approved by Charlie, 2026-12-21 ("Ok with no
+// comments"). Outside the range on either side holds the session like a short
+// add-on: too little is usually a flavor that never got packed, too much is
+// usually someone else's product in the box. Jerky ordered by the round has no
+// pre-weight and only needs a package scanned. Billing stays on pre-weight.
+export const SMOKEHOUSE_YIELD: { test: RegExp; name: string; lo: number; hi: number }[] = [
+  { test: /^(brots|brats)\b/, name: 'brots',          lo: 0.90, hi: 1.10 },
+  { test: /^hot dogs\b/,      name: 'hot dogs',       lo: 0.90, hi: 1.10 },
+  { test: /^summer sausage\b/, name: 'summer sausage', lo: 0.85, hi: 1.20 },
+  { test: /^snack sticks\b/,  name: 'snack sticks',   lo: 0.65, hi: 1.10 },
+  { test: /^jerky\b/,         name: 'jerky',          lo: 0.35, hi: 0.60 },
+]
+export const yieldRangeFor = (key: string) => SMOKEHOUSE_YIELD.find(r => r.test.test(key))
+const pct = (n: number) => `${Math.round(n * 100)}%`
+
 export type AddonKind = 'retail' | 'smokehouse'
 
 export interface AddonLineIn {
@@ -43,6 +60,7 @@ export interface AddonState {
   scannedLbs: number
   pkgs:       number
   met:        boolean
+  range?:     { lo: number; hi: number }   // smokehouse yield range, when the card gave pounds
 }
 
 // Words in a smokehouse line's spec that aren't the flavor: the quantity, the
@@ -81,12 +99,12 @@ function plusFor(l: AddonLineIn, links: AddonLink[]): { plus: Set<string>; exact
 
 /** One state per add-on (see addonId). */
 export function addonStates(lines: AddonLineIn[], scans: AddonScan[], links: AddonLink[]): AddonState[] {
-  const byId = new Map<string, { label: string; kind: AddonKind; ordered: number; plus: Set<string>; exact: boolean }>()
+  const byId = new Map<string, { label: string; kind: AddonKind; ordered: number; plus: Set<string>; exact: boolean; key: string }>()
   for (const l of lines) {
     if (!l.addon || NOT_A_PRODUCT.test(words(l.label)) || NOT_A_PRODUCT.test(words(l.key))) continue
     const id  = addonId(l)
     const hit = plusFor(l, links)
-    const cur = byId.get(id) ?? { label: l.addon === 'smokehouse' && l.spec ? `${l.label} (${l.spec})` : l.label, kind: l.addon, ordered: 0, plus: new Set<string>(), exact: hit.exact }
+    const cur = byId.get(id) ?? { label: l.addon === 'smokehouse' && l.spec ? `${l.label} (${l.spec})` : l.label, kind: l.addon, ordered: 0, plus: new Set<string>(), exact: hit.exact, key: l.key }
     cur.ordered += Number(l.orderedLbs) || 0
     for (const p of hit.plus) cur.plus.add(p)
     byId.set(id, cur)
@@ -105,10 +123,14 @@ export function addonStates(lines: AddonLineIn[], scans: AddonScan[], links: Add
       pkgs += 1
       lbs  += Number(s.weight_lbs) || 0
     }
+    const range = a.kind === 'smokehouse' && a.ordered > 0 ? yieldRangeFor(a.key) : undefined
     const met = a.kind === 'retail' && a.ordered > 0
       ? lbs >= a.ordered * ADDON_PACKED_SHARE - 1e-9
-      : pkgs > 0
-    out.push({ id, label: a.label, kind: a.kind, orderedLbs: a.ordered, scannedLbs: Math.round(lbs * 100) / 100, pkgs, met })
+      : range
+        ? pkgs > 0 && lbs >= a.ordered * range.lo - 1e-9 && lbs <= a.ordered * range.hi + 1e-9
+        : pkgs > 0
+    out.push({ id, label: a.label, kind: a.kind, orderedLbs: a.ordered, scannedLbs: Math.round(lbs * 100) / 100, pkgs, met,
+      ...(range ? { range: { lo: range.lo, hi: range.hi } } : {}) })
   }
   return out
 }
@@ -122,6 +144,10 @@ export function shortAddons(states: AddonState[], to: string): AddonState[] {
 export function describeAddon(s: AddonState): string {
   if (s.kind === 'retail' && s.orderedLbs > 0) {
     return `${s.label}: ${s.orderedLbs} lb ordered, ${s.scannedLbs.toFixed(1)} lb scanned`
+  }
+  if (s.range && s.orderedLbs > 0) {
+    const share = s.scannedLbs / s.orderedLbs
+    return `${s.label}: ${s.scannedLbs.toFixed(1)} lb packed of ${s.orderedLbs} lb pre-weight (${pct(share)}, expected ${pct(s.range.lo)}-${pct(s.range.hi)})`
   }
   return `${s.label}: nothing scanned yet`
 }

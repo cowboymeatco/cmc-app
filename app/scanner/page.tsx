@@ -4785,7 +4785,9 @@ export default function ScannerPage() {
                   <span style={{ color: a.met ? C.green : C.yellow, fontFamily: 'monospace', flexShrink: 0 }}>
                     {a.kind === 'retail' && a.orderedLbs > 0
                       ? `${a.scannedLbs.toFixed(1)} / ${a.orderedLbs} lb`
-                      : a.pkgs > 0 ? `${a.pkgs} pkg` : 'from smokehouse'}
+                      : a.range && a.pkgs > 0
+                        ? `${a.scannedLbs.toFixed(1)} lb · ${Math.round(a.scannedLbs / a.orderedLbs * 100)}% (${Math.round(a.range.lo * 100)}-${Math.round(a.range.hi * 100)})`
+                        : a.pkgs > 0 ? `${a.pkgs} pkg` : 'from smokehouse'}
                   </span>
                 </div>
               ))}
