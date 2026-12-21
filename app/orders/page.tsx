@@ -71,7 +71,7 @@ interface RetailOrder {
   retail_order_items: OrderItem[]
 }
 
-interface PluItem { plu_number: string; item_name: string; unit: string; price?: number | null }
+interface PluItem { plu_number: string; item_name: string; unit: string; price?: number | null; species?: string | null }
 
 const C = {
   dark:       '#1A0A04',
@@ -1128,9 +1128,162 @@ function OrderDetail({ order, onUpdated, onDeleted, pluList }: { order: RetailOr
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
+// LIST FILTERS — cut, species, status
+// ══════════════════════════════════════════════════════════════════════════════
+// Charlie, 2026-12-21: "More Filter options for retail orders. Cuts, species,
+// status." Scoped in retail-order-filters/plan.md; he picked b, a, b:
+//  - a cut filter shows whole orders that carry the cut, plus one line totalling
+//    what's ordered and packed of it across those orders (the Christmas prime
+//    rib run is 44 open lines of PLU 136);
+//  - species is the price book's own (plu_items.species), so jerky, summer
+//    sausage and sticks sit under Processed; lines with no PLU, or a PLU the
+//    book doesn't have, read Unknown;
+//  - picks live in the page link (?cut=&species=&status=), so a refresh or a
+//    bookmark keeps them.
+// Within one filter the picks are OR (Beef or Pork); across filters they are
+// AND (Prime Rib and Ready). Everything runs on what the page already loaded;
+// nothing new is fetched.
+type StatusPick = OrderStatus | 'overdue'
+interface ListFilters { cuts: string[]; species: string[]; statuses: StatusPick[] }
+const NO_FILTERS: ListFilters = { cuts: [], species: [], statuses: [] }
+const OPEN_STATUS_PICKS: { id: StatusPick; label: string }[] = [
+  { id: 'pending',     label: 'Pending' },
+  { id: 'in_progress', label: 'In Progress' },
+  { id: 'ready',       label: 'Ready' },
+  { id: 'overdue',     label: 'Overdue' },
+]
+const UNKNOWN_SPECIES = 'Unknown'
+
+// One key per cut. A line with a PLU keys through pluMatchKey, so 204 (85%
+// lean, register-only) and 100 (Ground Beef) are the same cut; a line with no
+// PLU ("Whole Beef") keys on its name.
+const cutKey = (i: OrderItem) => i.plu_number?.trim()
+  ? pluMatchKey(i.plu_number.trim())
+  : `name:${i.item_name.trim().toLowerCase()}`
+
+const splitParam = (v: string | null) => (v ?? '').split(',').map(s => s.trim()).filter(Boolean)
+function readFiltersFromUrl(): ListFilters {
+  if (typeof window === 'undefined') return NO_FILTERS
+  const q = new URLSearchParams(window.location.search)
+  return {
+    cuts:     splitParam(q.get('cut')),
+    species:  splitParam(q.get('species')),
+    statuses: splitParam(q.get('status')) as StatusPick[],
+  }
+}
+function writeFiltersToUrl(f: ListFilters) {
+  if (typeof window === 'undefined') return
+  const url = new URL(window.location.href)
+  const set = (k: string, v: string[]) => { if (v.length) url.searchParams.set(k, v.join(',')); else url.searchParams.delete(k) }
+  set('cut', f.cuts); set('species', f.species); set('status', f.statuses)
+  if (url.toString() !== window.location.href) window.history.replaceState(null, '', url.toString())
+}
+
+function Chip({ on, label, onClick }: { on: boolean; label: string; onClick: () => void }) {
+  return (
+    <button onClick={onClick} style={{
+      border: `1px solid ${on ? C.tan : 'rgba(166,120,90,0.35)'}`,
+      background: on ? 'rgba(201,168,130,0.22)' : 'transparent',
+      color: on ? C.cream : C.lightBrown,
+      borderRadius: 99, padding: '0.25rem 0.75rem', fontSize: '0.76rem', fontWeight: 600,
+      cursor: 'pointer', whiteSpace: 'nowrap',
+    }}>{label}</button>
+  )
+}
+
+interface CutOption { key: string; label: string; plu: string | null; orders: number }
+
+function FilterBar({ filters, setFilters, cutOptions, speciesOptions, showStatus }: {
+  filters: ListFilters
+  setFilters: (f: ListFilters) => void
+  cutOptions: CutOption[]
+  speciesOptions: string[]
+  showStatus: boolean
+}) {
+  const [search, setSearch] = useState('')
+  const [open, setOpen]     = useState(false)
+  const labelOf = new Map(cutOptions.map(c => [c.key, c.label]))
+  const q = search.trim().toLowerCase()
+  const matches = cutOptions
+    .filter(c => !filters.cuts.includes(c.key))
+    .filter(c => !q || c.label.toLowerCase().includes(q) || (c.plu ?? '').includes(q))
+    .slice(0, 12)
+  const toggle = <T extends string>(list: T[], v: T) => list.includes(v) ? list.filter(x => x !== v) : [...list, v]
+  const any = filters.cuts.length + filters.species.length + (showStatus ? filters.statuses.length : 0) > 0
+
+  return (
+    <div style={{ background: C.dark, border: '1px solid rgba(166,120,90,0.25)', borderRadius: 4, padding: '0.75rem 1rem', marginBottom: '1rem', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.75rem 1.5rem' }}>
+      {/* Cut */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+        <span style={{ ...LABEL, marginBottom: 0 }}>Cut</span>
+        {filters.cuts.map(k => (
+          <Chip key={k} on label={`${labelOf.get(k) ?? k} ✕`} onClick={() => setFilters({ ...filters, cuts: filters.cuts.filter(x => x !== k) })} />
+        ))}
+        <div style={{ position: 'relative' }}>
+          <input
+            style={{ ...INPUT, width: 220, padding: '0.3rem 0.6rem', fontSize: '0.8rem' }}
+            placeholder="Search a cut or PLU…"
+            value={search}
+            onChange={e => { setSearch(e.target.value); setOpen(true) }}
+            onFocus={() => setOpen(true)}
+            onBlur={() => setTimeout(() => setOpen(false), 150)}
+            onKeyDown={e => {
+              if (e.key === 'Enter' && matches.length > 0) {
+                setFilters({ ...filters, cuts: [...filters.cuts, matches[0].key] }); setSearch(''); setOpen(false)
+              }
+              if (e.key === 'Escape') setOpen(false)
+            }}
+          />
+          {open && matches.length > 0 && (
+            <div style={{ position: 'absolute', top: '100%', left: 0, zIndex: 20, minWidth: 300, maxHeight: 320, overflowY: 'auto', background: C.darkBrown, border: '1px solid rgba(166,120,90,0.4)', borderRadius: 3, marginTop: 2 }}>
+              {matches.map(c => (
+                <div
+                  key={c.key}
+                  onMouseDown={e => { e.preventDefault(); setFilters({ ...filters, cuts: [...filters.cuts, c.key] }); setSearch(''); setOpen(false) }}
+                  style={{ padding: '0.45rem 0.75rem', cursor: 'pointer', display: 'flex', justifyContent: 'space-between', gap: '1rem', fontSize: '0.82rem', color: C.cream, borderBottom: '1px solid rgba(166,120,90,0.1)' }}
+                >
+                  <span>{c.plu && <span style={{ fontFamily: 'monospace', color: C.lightBrown, fontSize: '0.75rem', marginRight: 6 }}>{c.plu}</span>}{c.label}</span>
+                  <span style={{ color: C.tan }}>{c.orders}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Species */}
+      {speciesOptions.length > 0 && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+          <span style={{ ...LABEL, marginBottom: 0, marginRight: '0.1rem' }}>Species</span>
+          {speciesOptions.map(s => (
+            <Chip key={s} on={filters.species.includes(s)} label={s} onClick={() => setFilters({ ...filters, species: toggle(filters.species, s) })} />
+          ))}
+        </div>
+      )}
+
+      {/* Status — the Fulfilled tab is one status already */}
+      {showStatus && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+          <span style={{ ...LABEL, marginBottom: 0, marginRight: '0.1rem' }}>Status</span>
+          {OPEN_STATUS_PICKS.map(s => (
+            <Chip key={s.id} on={filters.statuses.includes(s.id)} label={s.label} onClick={() => setFilters({ ...filters, statuses: toggle(filters.statuses, s.id) })} />
+          ))}
+        </div>
+      )}
+
+      {any && (
+        <button onClick={() => setFilters(NO_FILTERS)} style={{ ...BTN('transparent', C.lightBrown), border: '1px solid rgba(166,120,90,0.3)', padding: '0.25rem 0.8rem', fontSize: '0.76rem', marginLeft: 'auto' }}>
+          Clear filters
+        </button>
+      )}
+    </div>
+  )
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
 // ORDER LIST TAB (open or fulfilled)
 // ══════════════════════════════════════════════════════════════════════════════
-function OrderListTab({ fulfilled, pluList, focusOrderId = null }: { fulfilled: boolean; pluList: PluItem[]; focusOrderId?: string | null }) {
+function OrderListTab({ fulfilled, pluList, speciesOf, focusOrderId = null }: { fulfilled: boolean; pluList: PluItem[]; speciesOf: Map<string, string>; focusOrderId?: string | null }) {
   const [orders, setOrders]     = useState<RetailOrder[]>([])
   const [selected, setSelected] = useState<RetailOrder | null>(null)
   const [loading, setLoading]   = useState(true)
@@ -1178,6 +1331,76 @@ function OrderListTab({ fulfilled, pluList, focusOrderId = null }: { fulfilled: 
     return fulfilled ? 0 : orderValue(b) - orderValue(a)
   }), [orders, fulfilled, orderValue])
 
+  // ── Filters (see LIST FILTERS above) ──
+  // Read from the page link after mount (the server render has no link to read),
+  // then written back on every change so a refresh or bookmark keeps them.
+  const [filters, setFiltersState] = useState<ListFilters>(NO_FILTERS)
+  const [filtersReady, setFiltersReady] = useState(false)
+  useEffect(() => { setFiltersState(readFiltersFromUrl()); setFiltersReady(true) }, [])
+  useEffect(() => { if (filtersReady) writeFiltersToUrl(filters) }, [filters, filtersReady])
+  const setFilters = useCallback((f: ListFilters) => setFiltersState(f), [])
+
+  const speciesOfLine = useCallback((i: OrderItem) =>
+    (i.plu_number?.trim() && speciesOf.get(i.plu_number.trim())) || UNKNOWN_SPECIES, [speciesOf])
+
+  // Cuts on this tab's orders, most orders first, each named by its scale PLU
+  // where the price book has one (so 204 reads as Ground Beef, like the scanner).
+  const cutOptions = useMemo<CutOption[]>(() => {
+    const nameOfKey = new Map<string, { label: string; plu: string }>()
+    for (const p of pluList) { const k = pluMatchKey(p.plu_number); if (!nameOfKey.has(k)) nameOfKey.set(k, { label: p.item_name, plu: p.plu_number }) }
+    const m = new Map<string, CutOption & { ids: Set<string> }>()
+    for (const o of orders) for (const i of o.retail_order_items) {
+      const key = cutKey(i)
+      let c = m.get(key)
+      if (!c) {
+        const book = nameOfKey.get(key)
+        c = { key, label: book?.label || i.item_name, plu: book?.plu ?? (i.plu_number?.trim() || null), orders: 0, ids: new Set() }
+        m.set(key, c)
+      }
+      c.ids.add(o.id)
+    }
+    return [...m.values()].map(({ ids, ...c }) => ({ ...c, orders: ids.size }))
+      .sort((a, b) => b.orders - a.orders || a.label.localeCompare(b.label))
+  }, [orders, pluList])
+
+  const speciesOptions = useMemo(() => {
+    const seen = new Set<string>()
+    for (const o of orders) for (const i of o.retail_order_items) seen.add(speciesOfLine(i))
+    // Keep a picked species on screen even if no order on this tab has it.
+    for (const s of filters.species) seen.add(s)
+    return [...seen].sort((a, b) => (a === UNKNOWN_SPECIES ? 1 : 0) - (b === UNKNOWN_SPECIES ? 1 : 0) || a.localeCompare(b))
+  }, [orders, speciesOfLine, filters.species])
+
+  const visible = useMemo(() => list.filter(o => {
+    const items = o.retail_order_items
+    if (filters.cuts.length && !items.some(i => filters.cuts.includes(cutKey(i)))) return false
+    if (filters.species.length && !items.some(i => filters.species.includes(speciesOfLine(i)))) return false
+    if (!fulfilled && filters.statuses.length) {
+      const late = !isRestock(o) && o.due_date < isoDate() && o.status !== 'fulfilled'
+      if (!filters.statuses.includes(o.status) && !(late && filters.statuses.includes('overdue'))) return false
+    }
+    return true
+  }), [list, filters, fulfilled, speciesOfLine])
+
+  // Option b: what the picked cuts come to across the orders on screen.
+  const cutTotals = useMemo(() => filters.cuts.map(key => {
+    const label = cutOptions.find(c => c.key === key)?.label ?? key
+    let n = 0
+    const byUnit = new Map<string, { ordered: number; packed: number }>()
+    for (const o of visible) {
+      const lines = o.retail_order_items.filter(i => cutKey(i) === key)
+      if (lines.length) n++
+      for (const i of lines) {
+        const u = i.unit === 'LB' ? 'LB' : 'EA'
+        const t = byUnit.get(u) ?? { ordered: 0, packed: 0 }
+        t.ordered += Number(i.qty_ordered) || 0
+        t.packed  += filledQty(i) || 0
+        byUnit.set(u, t)
+      }
+    }
+    return { key, label, orders: n, byUnit: [...byUnit.entries()] }
+  }), [filters.cuts, cutOptions, visible])
+
   function handleUpdated(updated: RetailOrder) {
     setOrders(prev => prev.map(o => o.id === updated.id ? updated : o))
     setSelected(updated)
@@ -1190,22 +1413,45 @@ function OrderListTab({ fulfilled, pluList, focusOrderId = null }: { fulfilled: 
 
   const overdue = (o: RetailOrder) => !isRestock(o) && o.due_date < isoDate() && o.status !== 'fulfilled'
 
+  const filtering = visible.length !== list.length || filters.cuts.length + filters.species.length + (fulfilled ? 0 : filters.statuses.length) > 0
+
   return (
-    <div style={{ display: 'grid', gridTemplateColumns: '340px 1fr', gap: '1.5rem', height: '100%' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+    <FilterBar filters={filters} setFilters={setFilters} cutOptions={cutOptions} speciesOptions={speciesOptions} showStatus={!fulfilled} />
+    {cutTotals.length > 0 && (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem', marginBottom: '1rem' }}>
+        {cutTotals.map(t => (
+          <div key={t.key} style={{ background: 'rgba(201,168,130,0.08)', border: '1px solid rgba(166,120,90,0.25)', borderRadius: 4, padding: '0.5rem 1rem', fontSize: '0.84rem', color: C.cream }}>
+            <strong>{t.label}</strong>
+            <span style={{ color: C.tan }}> · {t.orders} order{t.orders === 1 ? '' : 's'}</span>
+            {t.byUnit.map(([u, v]) => (
+              <span key={u} style={{ color: C.tan }}>
+                {' · '}{fmtQty(v.ordered, u)} ordered · <span style={{ color: C.cream }}>{fmtQty(v.packed, u)} packed</span>
+                {v.ordered - v.packed > (u === 'LB' ? 0.05 : 0.5) && <span style={{ color: C.yellow }}> · {fmtQty(v.ordered - v.packed, u)} still needed</span>}
+              </span>
+            ))}
+          </div>
+        ))}
+      </div>
+    )}
+    <div style={{ display: 'grid', gridTemplateColumns: '340px 1fr', gap: '1.5rem', flex: 1 }}>
       {/* Left list */}
       <div style={{ background: C.dark, border: '1px solid rgba(166,120,90,0.25)', borderRadius: 4, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
         <div style={{ padding: '0.85rem 1rem', borderBottom: '1px solid rgba(166,120,90,0.2)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <span style={{ fontSize: '0.72rem', color: C.lightBrown, textTransform: 'uppercase', letterSpacing: '0.1em' }}>
             {fulfilled ? 'Fulfilled Orders' : 'Open Orders'}
           </span>
-          <span style={{ fontSize: '0.82rem', fontWeight: 700, color: C.cream }}>{orders.length}</span>
+          <span style={{ fontSize: '0.82rem', fontWeight: 700, color: C.cream }}>{filtering ? `${visible.length} of ${orders.length}` : orders.length}</span>
         </div>
         <div style={{ flex: 1, overflowY: 'auto' }}>
           {loading && <div style={{ padding: '1.5rem', textAlign: 'center', color: C.lightBrown, fontSize: '0.85rem' }}>Loading…</div>}
           {!loading && orders.length === 0 && (
             <div style={{ padding: '1.5rem', textAlign: 'center', color: C.lightBrown, fontSize: '0.85rem' }}>No orders found</div>
           )}
-          {list.map(o => (
+          {!loading && orders.length > 0 && visible.length === 0 && (
+            <div style={{ padding: '1.5rem', textAlign: 'center', color: C.lightBrown, fontSize: '0.85rem' }}>No orders match these filters</div>
+          )}
+          {visible.map(o => (
             <div
               key={o.id}
               onClick={() => setSelected(o)}
@@ -1252,6 +1498,7 @@ function OrderListTab({ fulfilled, pluList, focusOrderId = null }: { fulfilled: 
           <OrderDetail key={selected.id} order={selected} onUpdated={handleUpdated} onDeleted={handleDeleted} pluList={pluList} />
         )}
       </div>
+    </div>
     </div>
   )
 }
@@ -1382,6 +1629,7 @@ export default function OrdersPage() {
   const [tab,    setTab]    = useState<Tab>('open')
   const [newKey, setNewKey] = useState(0)
   const [pluList, setPluList] = useState<PluItem[]>([])
+  const [speciesOf, setSpeciesOf] = useState<Map<string, string>>(new Map())
   // Bumped when the Out-of-stock button lands a line, so the open list reloads
   // and opens the restock order on it.
   const [restockKey, setRestockKey] = useState(0)
@@ -1396,10 +1644,14 @@ export default function OrdersPage() {
           // never prints on a label, so a line written against it is never
           // filled by the scanner — Robert Gonzales's ground beef, 2026-10-28.
           // The register-only numbers stay off the picker; lib/pluAliases.ts.
-          setPluList((data as { plu_number?: string; item_name?: string; sell_by_weight?: boolean | null; price?: number | string | null; raw_data?: unknown }[])
+          const rows = data as { plu_number?: string; item_name?: string; sell_by_weight?: boolean | null; price?: number | string | null; species?: string | null; raw_data?: unknown }[]
+          setPluList(rows
             .filter(d => d.plu_number && !isRegisterOnlyPlu(d))
-            .map(d => ({ plu_number: String(d.plu_number), item_name: d.item_name ?? '', unit: saleUnit(d), price: d.price == null ? null : Number(d.price) }))
+            .map(d => ({ plu_number: String(d.plu_number), item_name: d.item_name ?? '', unit: saleUnit(d), price: d.price == null ? null : Number(d.price), species: d.species ?? null }))
           )
+          // The species filter has to name every PLU an order line can carry,
+          // register-only ones included (a line on 204 is still beef).
+          setSpeciesOf(new Map(rows.filter(d => d.plu_number && d.species).map(d => [String(d.plu_number), String(d.species)])))
         }
       })
       .catch(() => {})
@@ -1435,8 +1687,8 @@ export default function OrdersPage() {
 
       <main style={{ flex: 1, padding: '1.5rem 2rem', maxWidth: '1400px', width: '100%', margin: '0 auto', boxSizing: 'border-box', display: 'flex', flexDirection: 'column' }}>
         {tab === 'new'       && <NewOrderTab key={newKey} onSaved={() => { setNewKey(k => k + 1); setTab('open') }} pluList={pluList} />}
-        {tab === 'open'      && <OrderListTab key={`open-${restockKey}`} fulfilled={false} pluList={pluList} focusOrderId={focusOrderId} />}
-        {tab === 'fulfilled' && <OrderListTab key="fulfilled" fulfilled={true}  pluList={pluList} />}
+        {tab === 'open'      && <OrderListTab key={`open-${restockKey}`} fulfilled={false} pluList={pluList} speciesOf={speciesOf} focusOrderId={focusOrderId} />}
+        {tab === 'fulfilled' && <OrderListTab key="fulfilled" fulfilled={true}  pluList={pluList} speciesOf={speciesOf} />}
         {tab === 'shares'    && <SharesTab />}
       </main>
 
