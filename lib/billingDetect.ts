@@ -100,6 +100,20 @@ export const SCAN_RULES: { key: string; test: RegExp; species?: string }[] = [
 ]
 const PHILLY = /PHILLY/
 
+// Retail add-ons bought on the cut card (honey bacon from the retail freezer,
+// at the card's discounted price). Billed on the pounds scanned into the
+// customer's boxes, not the pounds ordered (Charlie, 2026-12-21: three
+// customers were billed for bacon that never went in the box). PLU -> the
+// QuickBooks item the office already bills it on. Smokehouse products are a
+// different thing: they bill on the raw pounds ordered, as before.
+export const RETAIL_ADDON_ITEMS: Record<string, { qboItemId: string; name: string }> = {
+  '1130': { qboItemId: '1150', name: 'PORK HONEY BACON' },
+}
+// A pork customer's own bellies can come off the scale under the same PLU, so
+// the add-on bills no more than this share of what was ordered; the rest stays
+// with the customer's own curing.
+const ADDON_BILL_CAP = 1.1
+
 // Cut-sheet smokehouse line → price key.
 export function smokeKey(l: SmokeLine, species: string): string {
   const ch = l.cheese ? '_cheese' : ''
@@ -346,6 +360,7 @@ export async function detectCharges(opts: { since: string; ordersSince: string }
   // ── Per order ────────────────────────────────────────────────────────────
   // Box scans for every order, joined the way the scanner does: customer + pack date.
   const scanTotals = new Map<string, Map<string, number>>()   // session id → item → lbs
+  const scanByPlu  = new Map<string, Map<string, { lbs: number; item: string }>>()   // session id → PLU → lbs
   if (sessions.length) {
     const boxes = await selectIn<{ id: string; customer_name: string; pack_date: string }>(
       [...new Set(sessions.map(s => s.customer_name))],
@@ -353,14 +368,22 @@ export async function detectCharges(opts: { since: string; ordersSince: string }
     const sessionOf = new Map(sessions.map(s => [`${s.customer_name}|${s.session_date}`, s.id]))
     const boxSession = new Map<string, string>()
     for (const b of boxes) { const sid = sessionOf.get(`${b.customer_name}|${b.pack_date}`); if (sid) boxSession.set(b.id, sid) }
-    const scans = await selectIn<{ box_id: string; item_name: string | null; weight_lbs: number | string | null }>(
-      [...boxSession.keys()], b => supabaseAdmin.from('box_scans').select('box_id, item_name, weight_lbs').in('box_id', b))
+    const scans = await selectIn<{ box_id: string; plu_number: string | null; item_name: string | null; weight_lbs: number | string | null }>(
+      [...boxSession.keys()], b => supabaseAdmin.from('box_scans').select('box_id, plu_number, item_name, weight_lbs').in('box_id', b))
     for (const s of scans) {
       const sid = boxSession.get(s.box_id)!
       const item = (s.item_name ?? '').toUpperCase().trim()
       const m = scanTotals.get(sid) ?? new Map<string, number>()
       m.set(item, (m.get(item) ?? 0) + (Number(s.weight_lbs) || 0))
       scanTotals.set(sid, m)
+      const plu = String(s.plu_number ?? '').trim()
+      if (plu) {
+        const pm = scanByPlu.get(sid) ?? new Map<string, { lbs: number; item: string }>()
+        const cur = pm.get(plu) ?? { lbs: 0, item }
+        cur.lbs += Number(s.weight_lbs) || 0
+        pm.set(plu, cur)
+        scanByPlu.set(sid, pm)
+      }
     }
   }
 
@@ -381,8 +404,38 @@ export async function detectCharges(opts: { since: string; ordersSince: string }
     const tag = `order ${s.customer_name} ${s.session_date}`
     const src = { sourceTable: 'processing_sessions', sourceId: s.id, payer, date, tag }
 
+    // Retail add-ons off the cut card, on the pounds that went in the box. Taken
+    // out of the scan totals first so add-on bacon doesn't also bill as curing.
+    const totals = new Map(scanTotals.get(s.id) ?? new Map<string, number>())
+    const addonCard = (s.linked_cutting_instruction_id || slot?.linked_cutting_instruction_id)
+      ? cardById.get((s.linked_cutting_instruction_id || slot?.linked_cutting_instruction_id) as string) : undefined
+    const addonData = (addonCard?.data ?? {}) as { upsells?: unknown; headIndex?: unknown }
+    const upsells = Array.isArray(addonData.upsells) && Number(addonData.headIndex ?? 1) === 1
+      ? addonData.upsells as { plu?: string; lbs?: number | string; label?: string; item?: string; pricePerLb?: number | string }[] : []
+    for (const u of upsells) {
+      const plu     = String(u.plu ?? '').trim()
+      const ordered = Number(u.lbs) || 0
+      const rate    = Number(u.pricePerLb) || 0
+      const label   = String(u.label ?? u.item ?? 'Add-on')
+      const item    = RETAIL_ADDON_ITEMS[plu]
+      const packed  = scanByPlu.get(s.id)?.get(plu)
+      const scanned = packed?.lbs ?? 0
+      const billLbs = round2(ordered > 0 ? Math.min(scanned, ordered * ADDON_BILL_CAP) : scanned)
+      if (packed && billLbs > 0) totals.set(packed.item, Math.max(0, (totals.get(packed.item) ?? 0) - billLbs))
+      if (ordered > 0 && scanned < ordered * 0.9) {
+        unbillable.push(`${tag}: ${label} add-on ordered ${ordered} lb, ${round2(scanned)} lb packed — ${scanned > 0 ? 'billing the packed pounds only' : 'nothing to bill'}`)
+      }
+      if (!(billLbs > 0)) continue
+      if (!item || !(rate > 0)) { unbillable.push(`${tag}: ${label} add-on (PLU ${plu || '?'}) packed ${billLbs} lb — no QuickBooks item or price for it, bill by hand`); continue }
+      events.push({
+        service_date: date, rule_key: `retail_addon_${plu}`, source_table: 'processing_sessions', source_id: s.id,
+        customer_name: payer.name, qbo_customer_id: payer.qboCustomerId, qbo_item_id: item.qboItemId, price_key: `retail_addon_${plu}`,
+        description: `${label} — ${billLbs} lb packed${ordered ? ` of ${ordered} lb ordered` : ''}, card price`,
+        qty: billLbs, unit: 'lb', rate, amount: round2(billLbs * rate), status: 'pending',
+      })
+    }
+
     // Finished lb off the box scans, one line per price key.
-    const totals = scanTotals.get(s.id) ?? new Map<string, number>()
     const byKey = new Map<string, { lbs: number; items: Set<string> }>()
     let philly = false
     for (const [item, lbs] of totals) {
