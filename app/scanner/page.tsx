@@ -13,6 +13,7 @@ import { isCarcassTag } from '@/lib/carcassTag'
 import { wedgeOnline, type Wedge } from '@/lib/scaleCallup'
 import { weightInName } from '@/lib/label'
 import { WHOLE_BOX_PLUS, labelKey, type ScannerProducerSet } from '@/lib/producerLabels'
+import { addonStates, addonId, shortAddons, describeAddon, addonOverrideNote, appendNote, ADDON_PACKED_SHARE, type AddonState } from '@/lib/addonCheck'
 const C = {
   dark:       '#1A0A04',
   darkBrown:  '#351E0E',
@@ -153,6 +154,9 @@ interface ExpectedLine {
   isGrind: boolean
   writeIn: boolean
   card:    number
+  addon?:      'retail' | 'smokehouse'
+  orderedLbs?: number
+  addonPlu?:   string
 }
 interface PluLink { species: string; cut_key: string; plu_number: string; item_name: string | null }
 // packSpecies vocabulary ('pork', not 'Hog') → the banner over that card's
@@ -202,10 +206,18 @@ function stillToPack(card: ExpectedCard | null, scans: ScanLine[]) {
   for (const sc of scans) {
     for (const key of keysForPlu.get(sc.plu_number) ?? []) packed.set(key, (packed.get(key) ?? 0) + 1)
   }
+  // Add-ons are counted by lib/addonCheck: retail bacon by the pound (one
+  // 1 lb pack used to tick off a 10 lb order), smokehouse products by flavor.
+  const addonMet = new Map(addonStates(lines, scans, card?.links ?? []).map(a => [a.id, a.met]))
   const totals = new Map<string, number>()
-  for (const l of lines) totals.set(l.key, (totals.get(l.key) ?? 0) + 1)
+  for (const l of lines) if (!l.addon) totals.set(l.key, (totals.get(l.key) ?? 0) + 1)
   const out: { line: ExpectedLine; of: number; done: number }[] = []
   for (const l of lines) {
+    if (l.addon) {
+      const met = addonMet.get(addonId(l))
+      if (met === false) out.push({ line: l, of: 1, done: 0 })
+      continue
+    }
     const of   = totals.get(l.key) ?? 1
     const done = Math.min(packed.get(l.key) ?? 0, of)
     if (done < of) out.push({ line: l, of, done })
@@ -1090,6 +1102,10 @@ export default function ScannerPage() {
   // always has: packed, gone. A session started off a carcass tag pins one
   // card and removes the two-animal half of this entirely; see AnimalStart.
   const remainingLines = useMemo(() => stillToPack(expected, sessionScans), [expected, sessionScans])
+  // What the customer ordered on top of the cuts, by pounds and flavor.
+  const addonsNow = useMemo(
+    () => addonStates(expected?.lines ?? [], sessionScans, expected?.links ?? []),
+    [expected, sessionScans])
 
   // ── A scan the card never asked for ───────────────────────────────────────
   // A PLU that has been linked to a line, none of whose lines are on THIS
@@ -1613,15 +1629,67 @@ export default function ScannerPage() {
     return prevNotes?.trim() ? `${prevNotes.trim()}\n${note}` : note
   }
 
-  async function updateSessionStatus(status: SessionStatus) {
-    let notes: string | undefined
-    if (FINISHED.includes(status) && !FINISHED.includes(currentStatus)) {
-      const missing = missingLabels(remainingLines)
-      const prev = sessions.find(x => x.customer_name === customer && x.session_date === date)?.notes ?? ''
-      const ok = await confirmPackOut(missing, prev)
-      if (ok === false) return
-      if (missing.length) notes = ok
+  // ── Add-ons before a session moves on ─────────────────────────────────────
+  // What the customer ordered on top of the cuts (lib/addonCheck.ts). Retail
+  // bacon has to be in the box before the session leaves Scanning; smokehouse
+  // products before Ready to Invoice, Complete, Baker or pickup. Any packer can
+  // let it go short with their name and a reason, which land on the session
+  // notes (Charlie, 2026-12-21).
+  const PAST_PACKING: SessionStatus[] = ['value_add', 'ready_to_invoice', 'complete', 'baker_storage', 'picked_up']
+  const OUT_THE_DOOR: SessionStatus[] = ['ready_to_invoice', 'complete', 'baker_storage', 'picked_up']
+  const needsGate = (from: string, to: SessionStatus) =>
+    (PAST_PACKING.includes(to) && !PAST_PACKING.includes(from as SessionStatus)) ||
+    (OUT_THE_DOOR.includes(to) && !OUT_THE_DOOR.includes(from as SessionStatus))
+
+  /** Short add-ons for a move, minus any already let go on this session. */
+  function addonsShortFor(card: ExpectedCard | null, scans: ScanLine[], from: string, to: SessionStatus, notes: string): AddonState[] {
+    if (!needsGate(from, to)) return []
+    const shorts = shortAddons(addonStates(card?.lines ?? [], scans, card?.links ?? []), to)
+    const letGo = notes.split('\n').filter(n => n.includes('Add-on short, let go by'))
+    return shorts.filter(a => !letGo.some(n => n.includes(a.label)))
+  }
+
+  async function confirmAddons(shorts: AddonState[], prevNotes: string): Promise<string | false> {
+    if (!shorts.length) return prevNotes
+    const list = shorts.map(describeAddon).join('\n  • ')
+    const who = window.prompt(
+      `ADD-ONS NOT PACKED - the customer ordered${shorts.some(a => a.kind === 'retail') ? ' and is billed for' : ''} these:\n  • ${list}\n\n` +
+      `Bacon counts as packed at ${Math.round(ADDON_PACKED_SHARE * 100)}% of the pounds ordered.\n\n` +
+      `Cancel to keep packing. To send it on short anyway, type your name.`)
+    if (who === null || !who.trim()) return false
+    const why = window.prompt(
+      `Why is it going on short? (e.g. "out of honey bacon - office to credit", "customer cancelled the bacon", "packed under another PLU")`)
+    if (why === null || !why.trim()) return false
+    return appendNote(prevNotes, addonOverrideNote(who, why, shorts))
+  }
+
+  /** Every check a move runs: add-ons first, then the cut lines when it
+   *  finishes. Returns the notes to save (undefined = unchanged), or false
+   *  when the packer cancelled. */
+  async function gateMove(card: ExpectedCard | null, scans: ScanLine[], from: string, to: SessionStatus, prevNotes: string): Promise<string | undefined | false> {
+    let notes = prevNotes
+    let changed = false
+    const shorts = addonsShortFor(card, scans, from, to, notes)
+    if (shorts.length) {
+      const ok = await confirmAddons(shorts, notes)
+      if (ok === false) return false
+      notes = ok; changed = true
     }
+    if (FINISHED.includes(to) && !FINISHED.includes(from as SessionStatus)) {
+      // Add-ons answered above; this is the cut list.
+      const missing = missingLabels(stillToPack(card, scans).filter(r => !r.line.addon))
+      const ok = await confirmPackOut(missing, notes)
+      if (ok === false) return false
+      if (missing.length) { notes = ok; changed = true }
+    }
+    return changed ? notes : undefined
+  }
+
+  async function updateSessionStatus(status: SessionStatus) {
+    const prev = sessions.find(x => x.customer_name === customer && x.session_date === date)?.notes ?? ''
+    const gate = await gateMove(expected, sessionScans, currentStatus, status, prev)
+    if (gate === false) return
+    const notes = gate
     setCurrentStatus(status)
     if (notes !== undefined) {
       setSessions(prev => prev.map(x => x.customer_name === customer && x.session_date === date ? { ...x, notes: notes as string } : x))
@@ -1651,7 +1719,7 @@ export default function ScannerPage() {
     // press Complete there", which read as a dead end on the bench (AE,
     // 2026-12-18, on a Burger card; Charlie: "Change the button"). Own stock
     // and sheetless sessions still finish straight from the card.
-    if (FINISHED.includes(status) && !FINISHED.includes(s.status as SessionStatus)) {
+    if (needsGate(s.status, status)) {
       let card: ExpectedCard | null = null
       try {
         const r = await fetch(`/api/processing/expected?customer_name=${encodeURIComponent(s.customer_name)}&date=${s.session_date}`)
@@ -1676,7 +1744,6 @@ export default function ScannerPage() {
   // and would read as "nothing owed". Cancel on the reason box leaves the
   // session open in the status it had.
   async function finishFromCard(s: SessionWithStats, status: SessionStatus, card: ExpectedCard) {
-    if (pluLoaded) await startSessionFromExisting(s.customer_name, s.session_date)
     let scans: ScanLine[]
     try {
       const r = await fetch(`/api/boxes/scans?customer_name=${encodeURIComponent(s.customer_name)}&date=${s.session_date}`)
@@ -1687,19 +1754,24 @@ export default function ScannerPage() {
       window.alert(`Couldn't read what has been packed for ${s.customer_name}. Check the connection and press ✓ Complete again.`)
       return
     }
-    const missing = missingLabels(stillToPack(card, scans))
-    const ok = await confirmPackOut(missing, s.notes ?? '')
-    if (ok === false) return
-    const notes = missing.length ? ok : undefined
+    // Open the session when there is something to ask about it - always on a
+    // finish, and on the way to Value Add only when an add-on is short.
+    const opens = pluLoaded && (
+      (FINISHED.includes(status) && !FINISHED.includes(s.status as SessionStatus)) ||
+      addonsShortFor(card, scans, s.status, status, s.notes ?? '').length > 0)
+    if (opens) await startSessionFromExisting(s.customer_name, s.session_date)
+    const gate = await gateMove(card, scans, s.status, status, s.notes ?? '')
+    if (gate === false) return
+    const notes = gate
     const res = await fetch('/api/processing/sessions', {
       method: 'PATCH', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ customer_name: s.customer_name, session_date: s.session_date, status, ...(notes !== undefined ? { notes } : {}) }),
     }).catch(() => null)
     if (!res?.ok) {
-      window.alert(`Couldn't mark ${s.customer_name} complete — check the connection and try again.`)
+      window.alert(`Couldn't move ${s.customer_name} on — check the connection and try again.`)
       return
     }
-    setCurrentStatus(status)
+    if (opens) setCurrentStatus(status)
     setSessions(prev => prev.map(x =>
       x.customer_name === s.customer_name && x.session_date === s.session_date
         ? { ...x, status, ...(notes !== undefined ? { notes } : {}) } : x
@@ -4693,6 +4765,37 @@ export default function ScannerPage() {
           borderLeft: '1px solid rgba(166,120,90,0.25)', background: 'rgba(0,0,0,0.18)',
           padding: '1rem 1rem 0.75rem', gap: '0.6rem', minHeight: 0,
         }}>
+          {/* Add-ons ride on top so nobody has to find them at the bottom of
+              the cut list: Kevin Swartz's 10 lb of bacon was on the list and
+              still went out missing (Charlie, 2026-12-21). */}
+          {addonsNow.length > 0 && (
+            <div style={{
+              flexShrink: 0, borderRadius: 4, padding: '0.5rem 0.6rem',
+              background: addonsNow.every(a => a.met) ? 'rgba(74,124,89,0.16)' : 'rgba(217,119,6,0.14)',
+              border: `1px solid ${addonsNow.every(a => a.met) ? 'rgba(74,124,89,0.55)' : 'rgba(217,119,6,0.6)'}`,
+            }}>
+              <div style={{ color: addonsNow.every(a => a.met) ? C.green : C.yellow, fontSize: '0.74rem', fontWeight: 700, letterSpacing: '0.12em' }}>
+                {addonsNow.every(a => a.met) ? '✓ ADD-ONS PACKED' : 'ADD-ONS TO PACK'}
+              </div>
+              {addonsNow.map(a => (
+                <div key={a.id} style={{ display: 'flex', justifyContent: 'space-between', gap: '0.5rem', marginTop: '0.25rem', fontSize: '0.82rem' }}>
+                  <span style={{ color: C.cream, fontWeight: 600, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {a.met ? '✓ ' : '☐ '}{a.label}
+                  </span>
+                  <span style={{ color: a.met ? C.green : C.yellow, fontFamily: 'monospace', flexShrink: 0 }}>
+                    {a.kind === 'retail' && a.orderedLbs > 0
+                      ? `${a.scannedLbs.toFixed(1)} / ${a.orderedLbs} lb`
+                      : a.pkgs > 0 ? `${a.pkgs} pkg` : 'from smokehouse'}
+                  </span>
+                </div>
+              ))}
+              {addonsNow.some(a => a.kind === 'retail' && !a.met) && (
+                <div style={{ color: C.lightBrown, fontSize: '0.7rem', marginTop: '0.3rem' }}>
+                  Bacon comes from the retail freezer. Packed at {Math.round(ADDON_PACKED_SHARE * 100)}% of the pounds ordered.
+                </div>
+              )}
+            </div>
+          )}
           <div style={{ flexShrink: 0 }}>
             <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between' }}>
               <span style={{ color: C.tan, fontSize: '0.78rem', fontWeight: 700, letterSpacing: '0.12em' }}>
