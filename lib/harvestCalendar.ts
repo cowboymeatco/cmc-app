@@ -1,9 +1,9 @@
 // Rules the Harvest Calendar (/schedule) shares between the page and the API:
-// booking order, what can be dragged, how full a day is, the Move up list.
+// booking order, what can be dragged, the Move up list. How full a week is, and
+// which days are open, is lib/killWeek.ts.
 // Pure — no database, safe to import in the browser.
 import { isoDate } from '@/lib/dates'
 import type { HarvestAppointment } from '@/lib/types'
-import type { KillDateSettings } from '@/lib/killDate'
 
 type Appt = HarvestAppointment
 
@@ -26,33 +26,14 @@ export function canMove(a: { status?: string | null }): boolean {
   return MOVABLE.has(a.status ?? '')
 }
 
-export interface DayLoad {
-  counts:   Record<string, number>   // species -> head already booked that day
-  now:      number                   // head sharing this booking's kill floor cap
-  after:    number                   // the same once this booking lands
-  cap:      number
-  capLabel: string                   // 'beef' | 'hogs, lambs and goats'
-}
-
-/** How full `date` is, and what this booking would make it. Beef has its own
- *  daily limit; hogs, lambs and goats share one (same limits lib/killDate.ts
- *  projects with). */
-export function dayLoad(all: Appt[], moving: Appt, date: string, s: Pick<KillDateSettings, 'beef_head_per_kill_day' | 'small_head_per_kill_day'>): DayLoad {
-  const beef = moving.species === 'Beef'
+/** Head already booked that day by species, without the booking being moved. */
+export function dayHead(all: Appt[], moving: Appt, date: string): Record<string, number> {
   const counts: Record<string, number> = {}
-  let now = 0
   for (const a of all) {
     if (a.harvest_date !== date || a.id === moving.id || GONE.has(a.status)) continue
-    const head = a.head_count ?? 1
-    counts[a.species] = (counts[a.species] ?? 0) + head
-    if ((a.species === 'Beef') === beef) now += head
+    counts[a.species] = (counts[a.species] ?? 0) + (a.head_count ?? 1)
   }
-  return {
-    counts, now,
-    after:    now + (moving.head_count ?? 1),
-    cap:      beef ? s.beef_head_per_kill_day : s.small_head_per_kill_day,
-    capLabel: beef ? 'beef' : 'hogs, lambs and goats',
-  }
+  return counts
 }
 
 /** Everyone who asked to come sooner and still can, earliest booking first. */

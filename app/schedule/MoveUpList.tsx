@@ -9,8 +9,10 @@ import type { BookingDrag } from './useBookingDrag'
 import { apptName, shortDay } from './MoveBooking'
 import { Grip, MOVE_UP_CLR } from './badges'
 
-export default function MoveUpList({ list, drag, onOpenDay }: {
+export default function MoveUpList({ list, fits, drag, onOpenDay }: {
   list:      HarvestAppointment[]
+  /** Booking id -> earliest open day it could move up to, or null. */
+  fits:      Record<string, string | null>
   drag:      BookingDrag
   onOpenDay: (date: string) => void
 }) {
@@ -41,6 +43,9 @@ export default function MoveUpList({ list, drag, onOpenDay }: {
                     <button onClick={() => onOpenDay(a.harvest_date)} style={{ background: 'none', border: 'none', padding: 0, color: 'var(--cream)', textDecoration: 'underline', cursor: 'pointer', font: 'inherit' }}>{shortDay(a.harvest_date)}</button>
                     {' '}· booked {shortDay(bookedOn(a))}
                   </div>
+                  {fits[a.id]
+                    ? <div style={{ color: '#6dbf6d', fontWeight: 600 }}>Fits {shortDay(fits[a.id]!)}</div>
+                    : <div>No open day before that yet</div>}
                   {contact && <div style={{ color: 'var(--off-white)', overflowWrap: 'anywhere' }}>📞 {contact}</div>}
                 </div>
               </div>

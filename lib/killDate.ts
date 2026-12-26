@@ -56,12 +56,12 @@ export interface KillDateSettings {
 export const KILL_DATE_DEFAULTS: KillDateSettings = {
   cooler_capacity_eq:      70,
   hogs_per_beef:           3,
-  lambs_per_beef:          5,
+  lambs_per_beef:          6,
   goats_per_beef:          6,
   beef_head_per_kill_day:  19,
   small_head_per_kill_day: 40,
   beef_kill_weekdays:      [4],        // Thursday
-  small_kill_weekdays:     [5],        // Friday
+  small_kill_weekdays:     [4],        // any animal on a Thursday (Charlie, 2026-12-26)
   cut_weekdays:            [2, 3, 5],  // Tue, Wed, Fri
   hang_days:               { Beef: [14, 28], Hog: [3, 14], Lamb: [3, 14], Goat: [3, 14] },
   cut_hcw_lbs_per_week:    null,
@@ -183,7 +183,7 @@ export function beefEq(species: string, s: KillDateSettings): number {
   switch (species) {
     case 'Beef': return 1
     case 'Hog':  return 1 / (s.hogs_per_beef || 3)
-    case 'Lamb': return 1 / (s.lambs_per_beef || 5)
+    case 'Lamb': return 1 / (s.lambs_per_beef || 6)
     case 'Goat': return 1 / (s.goats_per_beef || 6)
     default:     return 1
   }

@@ -2,6 +2,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabaseAdmin'
 import { isoDate, daysBetweenISO } from '@/lib/dates'
+import { KILL_RULE_DEFAULTS } from '@/lib/killWeek'
 
 export interface CapacitySettings {
   hogs_per_beef:    number   // how many hogs equal 1 beef (e.g. 4)
@@ -14,6 +15,8 @@ export interface CapacitySettings {
    *  it; the planner then derives one from beef_eq_per_day × the trailing
    *  average beef carcass. */
   lbs_per_day?:     number | null
+  /** Animal units a week open to new bookings (lib/killWeek.ts). */
+  weekly_unit_limit?: number | null
 }
 
 export interface CoolerCarcass {
@@ -78,6 +81,7 @@ export async function GET() {
         beef_eq_per_day: settingsRes.data.beef_eq_per_day ?? DEFAULTS.beef_eq_per_day,
         max_cooler_days: settingsRes.data.max_cooler_days ?? DEFAULTS.max_cooler_days,
         lbs_per_day:     settingsRes.data.lbs_per_day ?? null,
+        weekly_unit_limit: settingsRes.data.weekly_unit_limit ?? KILL_RULE_DEFAULTS.weekly_unit_limit,
       }
     : DEFAULTS
 

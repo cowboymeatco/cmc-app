@@ -1,6 +1,5 @@
 'use client'
 import { useEffect, useState } from 'react'
-import { KILL_DATE_DEFAULTS, type KillDateSettings } from '@/lib/killDate'
 
 // One line on a booking card: the projected kill day from lib/killDate.ts.
 // Staff only. The producer view (no date until every cut card is in) is a
@@ -13,27 +12,19 @@ interface KillProj {
   held_by: string | null; slip_days: number | null; card_in: boolean; oversize: boolean
 }
 
-type KillDayCaps = Pick<KillDateSettings, 'beef_head_per_kill_day' | 'small_head_per_kill_day'>
-interface Loaded { byId: Map<string, KillProj>; caps: KillDayCaps }
-
 // One fetch, shared by every card, until a booking moves (refreshKillDates).
-let cache: Promise<Loaded> | null = null
-function loadProjections(): Promise<Loaded> {
+let cache: Promise<Map<string, KillProj>> | null = null
+function loadProjections(): Promise<Map<string, KillProj>> {
   if (!cache) {
     cache = fetch('/api/kill-dates')
       .then(r => r.json())
-      .then(d => ({
-        byId: new Map<string, KillProj>(Array.isArray(d?.bookings) ? (d.bookings as KillProj[]).map(b => [b.id, b]) : []),
-        caps: { ...KILL_DATE_DEFAULTS, ...(d?.settings ?? {}) },
-      }))
-      .catch(() => ({ byId: new Map<string, KillProj>(), caps: KILL_DATE_DEFAULTS }))
+      .then(d => new Map<string, KillProj>(Array.isArray(d?.bookings) ? (d.bookings as KillProj[]).map(b => [b.id, b]) : []))
+      .catch(() => new Map<string, KillProj>())
   }
   return cache
 }
 /** A move changes the line, so every projected date is worked out again. */
 export function refreshKillDates() { cache = null }
-/** Head the kill floor holds in a day, from the same settings as the projection. */
-export function loadKillDayCaps(): Promise<KillDayCaps> { return loadProjections().then(l => l.caps) }
 
 const day = (iso: string) => new Date(iso + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })
 
@@ -42,7 +33,7 @@ export default function KillDateLine({ appointmentId, version = 0 }: { appointme
   const [p, setP] = useState<KillProj | null | undefined>(undefined)
   useEffect(() => {
     let live = true
-    loadProjections().then(l => { if (live) setP(l.byId.get(appointmentId) ?? null) })
+    loadProjections().then(m => { if (live) setP(m.get(appointmentId) ?? null) })
     return () => { live = false }
   }, [appointmentId, version])
   if (!p) return null   // loading, already killed, or a past booking

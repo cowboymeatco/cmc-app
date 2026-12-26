@@ -4,11 +4,10 @@
 // desk presses Move booking, and nobody but the desk is told.
 import { useEffect, useState } from 'react'
 import { SPECIES_CLR, SPECIES_EMOJI } from '@/lib/cutSchedule'
-import { KILL_DATE_DEFAULTS } from '@/lib/killDate'
-import { addDaysISO, dateLabel, daysBetweenISO } from '@/lib/dates'
-import { dayLoad } from '@/lib/harvestCalendar'
+import { addDaysISO, dateLabel, daysBetweenISO, mondayOfISO } from '@/lib/dates'
+import { dayHead } from '@/lib/harvestCalendar'
+import { checkDay, fmtUnits, isKillDay, unitsOf, type KillCalendar } from '@/lib/killWeek'
 import type { HarvestAppointment } from '@/lib/types'
-import { loadKillDayCaps } from './KillDateLine'
 
 export const shortDay = (iso: string) => dateLabel(iso, { weekday: 'short', month: 'short', day: 'numeric' })
 const longDay = (iso: string) => dateLabel(iso, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })
@@ -16,9 +15,10 @@ export const apptName = (a: HarvestAppointment) => a.source?.trim() || a.custome
 
 export interface PendingMove { appt: HarvestAppointment; to: string }
 
-export function MoveConfirm({ move, all, block, holiday, busy, error, onCancel, onConfirm }: {
+export function MoveConfirm({ move, all, cal, block, holiday, busy, error, onCancel, onConfirm }: {
   move:      PendingMove
   all:       HarvestAppointment[]
+  cal:       KillCalendar
   /** The new day's Closed / Full mark, if it has one. */
   block:     { type: 'full' | 'closed'; note: string } | null
   holiday?:  string
@@ -29,26 +29,29 @@ export function MoveConfirm({ move, all, block, holiday, busy, error, onCancel, 
   onConfirm: (moveUp?: boolean) => void
 }) {
   const { appt, to } = move
-  const [caps, setCaps] = useState<{ beef_head_per_kill_day: number; small_head_per_kill_day: number }>(KILL_DATE_DEFAULTS)
   const [clearTick, setClearTick] = useState(true)
-  useEffect(() => { let live = true; loadKillDayCaps().then(c => { if (live) setCaps(c) }); return () => { live = false } }, [])
   useEffect(() => {
     const k = (e: KeyboardEvent) => { if (e.key === 'Escape' && !busy) onCancel() }
     window.addEventListener('keydown', k)
     return () => window.removeEventListener('keydown', k)
   }, [busy, onCancel])
 
-  const load    = dayLoad(all, appt, to, caps)
+  // The week it lands in, without this booking, then with it.
+  const units   = unitsOf(appt.species, appt.head_count, cal.rules)
+  const week    = checkDay(to, units, cal, appt.id)
+  const after   = week.booked + units
+  const newWeek = mondayOfISO(to) !== mondayOfISO(appt.harvest_date)
   const shift   = daysBetweenISO(appt.harvest_date, to)
   const earlier = shift < 0
   const lead    = appt.receive_date ? daysBetweenISO(appt.receive_date, appt.harvest_date) : 1
   const askTick = !!appt.move_up && earlier
-  const booked  = Object.entries(load.counts).map(([s, n]) => `${n} ${s.toLowerCase()}`).join(', ')
+  const booked  = Object.entries(dayHead(all, appt, to)).map(([s, n]) => `${n} ${s.toLowerCase()}`).join(', ')
   const warnings = [
     block?.type === 'full'   ? `This day is marked Full${block.note ? `: ${block.note}` : ''}.` : '',
     block?.type === 'closed' ? `This day is marked Closed${block.note ? `: ${block.note}` : ''}.` : '',
     holiday ? `USDA holiday: ${holiday}.` : '',
-    load.after > load.cap ? `That is over the ${load.cap} head of ${load.capLabel} the kill floor holds in a day.` : '',
+    !block && !holiday && !isKillDay(to, cal.rules) ? 'This day isn\u2019t open for kills.' : '',
+    newWeek && after > week.limit + 1e-6 ? `That puts the week over its limit of ${fmtUnits(week.limit)} units.` : '',
   ].filter(Boolean)
 
   const lbl: React.CSSProperties = { color: 'var(--light-brown)', fontSize: '0.7rem', letterSpacing: '0.1em', textTransform: 'uppercase' }
@@ -71,8 +74,10 @@ export function MoveConfirm({ move, all, block, holiday, busy, error, onCancel, 
           <span style={lbl}>Drop-off</span><span style={{ color: 'var(--tan)' }}>{shortDay(addDaysISO(to, -lead))}</span>
           <span style={lbl}>That day</span>
           <span style={{ color: 'var(--tan)' }}>
-            {booked ? `${booked} booked now.` : 'Nothing booked yet.'} With this one, {load.after} of {load.cap} {load.capLabel}.
+            {booked ? `${booked} booked now.` : 'Nothing booked yet.'}
           </span>
+          <span style={lbl}>That week</span>
+          <span style={{ color: 'var(--tan)' }}>{fmtUnits(after)} of {fmtUnits(week.limit)} units with this one.</span>
         </div>
 
         {warnings.length > 0 && (

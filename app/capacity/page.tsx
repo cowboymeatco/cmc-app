@@ -288,7 +288,7 @@ export default function CapacityPage() {
             {/* Available to book */}
             <div style={{ background: C.dark, border: '1px solid rgba(166,120,90,0.2)', borderRadius: 4, padding: '1.25rem 1.5rem' }}>
               <div style={{ fontFamily: 'Georgia, serif', fontSize: '0.95rem', fontWeight: 700, color: C.cream, textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: '0.85rem' }}>
-                Available to Book
+                Room in the Cooler
               </div>
               {avail ? (
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '0.75rem' }}>
@@ -469,6 +469,19 @@ export default function CapacityPage() {
                   onChange={e => updateSetting('beef_eq_per_day', e.target.value)} />
                 <div style={{ fontSize: '0.67rem', color: 'rgba(166,120,90,0.45)', marginTop: '0.2rem' }}>
                   = {settings.beef_eq_per_day} Beef · {Math.round(settings.beef_eq_per_day * settings.hogs_per_beef)} Hog · {Math.round(settings.beef_eq_per_day * settings.lambs_per_beef)} Lamb per day
+                </div>
+              </div>
+
+              {/* Charlie, 2026-12-26: "15 units a week". */}
+              <div style={{ marginBottom: '0.75rem' }}>
+                <label style={{ display: 'block', fontSize: '0.68rem', color: C.lightBrown, textTransform: 'uppercase', letterSpacing: '0.09em', marginBottom: '0.3rem' }}>
+                  🗓 Units a Week for New Bookings
+                </label>
+                <input type="number" min="1" step="0.5" style={INPUT}
+                  value={settings.weekly_unit_limit ?? ''}
+                  onChange={e => updateSetting('weekly_unit_limit', e.target.value)} />
+                <div style={{ fontSize: '0.67rem', color: 'rgba(166,120,90,0.45)', marginTop: '0.2rem' }}>
+                  The Harvest Calendar and the customer portal stop taking bookings for a week at this many. 1 unit = 1 beef, {settings.hogs_per_beef} hogs or {settings.lambs_per_beef} lambs.
                 </div>
               </div>
 
