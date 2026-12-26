@@ -11,6 +11,7 @@ import {
   speciesColor, speciesIcon, portionBadge, hangAtCut, hangColor,
   buildCrewSections, killMix, type CrewSection,
 } from '@/lib/cutSchedule'
+import { loadRackInputs, applyRacks, RACK_LABEL, RACK_UNIT, RACK_COLOR } from '@/lib/smokeRacks'
 import { isoDate, dateLabel } from '@/lib/dates'
 
 const C = {
@@ -64,8 +65,10 @@ export default function CrewCutSchedulePage() {
     setRefreshing(true)
     try {
       const today = isoDate()
-      const { logs, apptMap, instrIds, instrByBuyer, saved, assignments, harvestDays } = await loadScheduleData(today)
-      const list = buildEntries(logs, apptMap, instrIds, saved, assignments, DEFAULT_WEIGHTS, [], instrByBuyer)
+      const { logs, apptMap, instrIds, instrByBuyer, saved, assignments, harvestDays, rackDone } = await loadScheduleData(today)
+      const built = buildEntries(logs, apptMap, instrIds, saved, assignments, DEFAULT_WEIGHTS, [], instrByBuyer)
+      // Smokehouse racks on their days. A miss leaves them off, never the list.
+      const list = applyRacks(built, await loadRackInputs(built), rackDone)
 
       // Cut into cutting days the same way the print-off does — see
       // buildCrewSections for what is folded, dropped and why.
@@ -94,6 +97,7 @@ export default function CrewCutSchedulePage() {
 
   // Everything below derives from `sections` — one source of truth.
   const entries       = sections.flatMap(s => s.entries)
+  const rackCount     = sections.reduce((n, s) => n + s.racks.length, 0)
   const totals        = carcassTotals(entries)
   const missingSheets = entries.filter(e => !e.has_instructions).length
   const todayISO      = isoDate()
@@ -199,7 +203,7 @@ export default function CrewCutSchedulePage() {
         )}
 
         {/* Empty cooler */}
-        {!loading && !loadError && entries.length === 0 && (
+        {!loading && !loadError && entries.length === 0 && rackCount === 0 && (
           <div style={{
             background: C.dark, border: '1px solid rgba(166,120,90,0.2)',
             borderRadius: 8, padding: '3rem 1.5rem', textAlign: 'center',
@@ -381,6 +385,26 @@ export default function CrewCutSchedulePage() {
                     </div>
                   )
                 })}
+                {/* Smokehouse racks for this day — hams or bacons out of cure,
+                    to smoke and pack. After the cutting, in plan order. */}
+                {sec.racks.map(r => r.content && (
+                  <div key={r.key} style={{
+                    background: C.dark, border: '1px solid rgba(166,120,90,0.25)',
+                    borderLeft: `5px solid ${RACK_COLOR[r.group]}`, borderRadius: 6,
+                    padding: '0.6rem 0.75rem',
+                  }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.5rem', alignItems: 'baseline' }}>
+                      <span style={{ fontWeight: 700, fontSize: '1rem', color: C.cream }}>🔥 {RACK_LABEL[r.group]} {r.content.num}</span>
+                      <span style={{ fontSize: '0.8rem', color: C.tan, whiteSpace: 'nowrap' }}>{r.content.slots} {RACK_UNIT[r.group]} · ~{r.content.lbs} lb</span>
+                    </div>
+                    <div style={{ fontSize: '0.78rem', color: C.lightBrown, marginTop: 3 }}>
+                      Smoke and pack · {Object.entries(r.content.products).map(([p, n]) => `${n} ${p}`).join(', ')}
+                    </div>
+                    <div style={{ fontSize: '0.76rem', color: C.tan, marginTop: 3 }}>
+                      {r.content.customers.join(', ')}
+                    </div>
+                  </div>
+                ))}
               </div>
             </section>
           )

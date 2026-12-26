@@ -12,10 +12,11 @@
 
 import { useState } from 'react'
 import {
-  type ListItem, type ScheduleEntry, type FutureItem, type HarvestDay, type CarcassAverages,
+  type ListItem, type ScheduleEntry, type FutureItem, type HarvestDay, type CarcassAverages, type RackItem,
   dayLoads, rowLbs, speciesColor, speciesIcon, portionBadge, hangColor, weekDatesISO,
 } from '@/lib/cutSchedule'
 import { dateLabel, addDaysISO, mondayOfISO, dayOfWeekISO } from '@/lib/dates'
+import { RACK_LABEL, RACK_UNIT, RACK_COLOR } from '@/lib/smokeRacks'
 
 const C = {
   dark: '#1A0A04', darkBrown: '#351E0E', medBrown: '#75471B', lightBrown: '#A6785A',
@@ -27,7 +28,7 @@ const fmtLbs = (n: number) => Math.round(n).toLocaleString()
 export default function WeekView({
   entries, cutDates, noDayKeys, railFutures, harvestDays, averages, averagesNote,
   lbsPerDay, lbsPerDayNote, onLbsPerDay, todayISO, atCutByKey,
-  dragging, onDragStart, onDragEnd, onDropOnDay, onDropBefore, onDropToRail, onLayout, layoutBusy,
+  dragging, onDragStart, onDragEnd, onDropOnDay, onDropBefore, onDropToRail, onLayout, layoutBusy, onRackDone,
 }: {
   entries:       ListItem[]
   cutDates:      Map<string, string>
@@ -50,6 +51,8 @@ export default function WeekView({
   onDropToRail:  () => void
   onLayout:      () => void
   layoutBusy:    boolean
+  /** Smokehouse rack smoked and packed — off the schedule. */
+  onRackDone:    (item: RackItem) => void
 }) {
   const [monday, setMonday] = useState(mondayOfISO(todayISO))
   const [overDay, setOverDay] = useState<string | null>(null)
@@ -77,6 +80,7 @@ export default function WeekView({
   }
 
   const railCarcasses = entries.filter((e): e is ScheduleEntry => e.type === 'carcass' && noDayKeys.has(e.key))
+  const railRacks = entries.filter((e): e is RackItem => e.type === 'rack' && !!e.content && noDayKeys.has(e.key))
   const railLbs = (() => {
     const seen = new Set<string>(); let lbs = 0
     for (const e of railCarcasses) { if (seen.has(e.harvest_log_id)) continue; seen.add(e.harvest_log_id); lbs += rowLbs(e, averages).lbs }
@@ -116,7 +120,7 @@ export default function WeekView({
     const common: React.CSSProperties = {
       background: e.type === 'future' ? 'rgba(0,0,0,0.18)' : C.dark,
       border: `1px ${e.type === 'future' ? 'dashed' : 'solid'} ${isOver ? C.amber : 'rgba(166,120,90,0.25)'}`,
-      borderLeft: `4px ${e.type === 'future' ? 'dashed' : 'solid'} ${speciesColor(e.species)}`,
+      borderLeft: `4px ${e.type === 'future' ? 'dashed' : 'solid'} ${e.type === 'rack' ? RACK_COLOR[e.group] : speciesColor(e.species)}`,
       borderRadius: 4, padding: '0.4rem 0.5rem', cursor: 'grab',
       opacity: isDragging ? 0.4 : 1, fontSize: '0.74rem', color: C.cream, lineHeight: 1.35,
       boxShadow: isOver ? `0 0 0 2px ${C.amber}44` : 'none',
@@ -144,6 +148,36 @@ export default function WeekView({
             🔮 kill {dateLabel(e.harvest_date, { month: 'short', day: 'numeric' })}
             {n > 1 ? ` · ${n} head (drag moves one)` : e.head_count > 1 ? ` · ${e.seq} of ${e.head_count}` : ''}
           </div>
+        </div>
+      )
+    }
+    if (e.type === 'rack') {
+      const c = e.content
+      const day = cutDates.get(e.key)
+      const early = !!c && !!day && day < c.ready
+      return (
+        <div key={e.key} {...handlers}
+          style={{ ...common, background: C.dark, borderLeft: `4px solid ${RACK_COLOR[e.group]}`, borderColor: isOver ? C.amber : early ? 'rgba(245,158,11,0.55)' : 'rgba(166,120,90,0.25)' }}
+          title={c ? c.units.map(u => `${u.customer || 'Unnamed'}${u.carcass_tag ? ` (tag ${u.carcass_tag})` : ''}: ${Object.entries(u.products).map(([p, n]) => `${n} ${p}`).join(', ')}`).join('\n') : 'Loading the pieces'}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6 }}>
+            <span style={{ fontWeight: 700, color: C.cream, whiteSpace: 'nowrap' }}>🔥 {RACK_LABEL[e.group]}{c ? ` ${c.num}` : ''}</span>
+            <span style={{ color: C.lightBrown, whiteSpace: 'nowrap', fontStyle: 'italic' }}>~{fmtLbs(lbs)} lb</span>
+          </div>
+          {c && (
+            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6, fontSize: '0.66rem', color: C.lightBrown }}>
+              <span>{c.slots}/{c.capacity} {RACK_UNIT[e.group]}</span>
+              <span style={{ color: early ? C.amber : c.ready <= todayISO ? C.green : C.lightBrown, fontWeight: 700 }}>
+                {early ? '⚠ ' : ''}{c.ready <= todayISO ? 'ready now' : `ready ${dateLabel(c.ready, { month: 'numeric', day: 'numeric' })}`}
+              </span>
+              {day && (
+                <button
+                  onClick={(ev: React.MouseEvent) => { ev.stopPropagation(); onRackDone(e) }}
+                  title="Smoked and packed — takes this rack off the schedule. Save to keep it."
+                  style={{ background: 'none', border: '1px solid rgba(76,175,80,0.45)', color: C.green, borderRadius: 3, fontSize: '0.64rem', fontWeight: 700, padding: '0 5px', cursor: 'pointer' }}
+                >Done ✓</button>
+              )}
+            </div>
+          )}
         </div>
       )
     }
@@ -246,8 +280,9 @@ export default function WeekView({
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem', overflowY: 'auto', maxHeight: 640 }}>
             {railCarcasses.map(e => card(e))}
+            {railRacks.map(e => card(e))}
             {railBookings.map(list => card(list[0], { count: list.length }))}
-            {railCarcasses.length === 0 && railFutures.length === 0 && (
+            {railCarcasses.length === 0 && railFutures.length === 0 && railRacks.length === 0 && (
               <div style={{ color: C.medBrown, fontSize: '0.72rem', fontStyle: 'italic', padding: '0.5rem 0' }}>Everything has a day.</div>
             )}
           </div>

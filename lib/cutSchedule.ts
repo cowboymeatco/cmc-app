@@ -4,6 +4,7 @@
 // (app/cut-schedule) so the two can never drift apart.
 import { HarvestAppointment, HarvestLog, CarcassAssignment } from '@/lib/types'
 import { isoDate, daysBetweenISO, addDaysISO, dayOfWeekISO } from '@/lib/dates'
+import type { RackGroup, RackContent } from '@/lib/smokeRacks'
 
 export interface PriorityWeights {
   days_hanging:     number
@@ -108,7 +109,22 @@ export interface FutureItem {
   head_count:     number   // of the whole booking, for the "2 of 6" label
 }
 
-export type ListItem = ScheduleEntry | BreakItem | FutureItem
+// A smokehouse rack of cured hams or bacons waiting to be smoked and packed
+// (Charlie, 2026-12-19: "I want it to look like a beef ... then I can drag and
+// drop it"). The row is a SLOT — "a bacon rack goes here" — and which pieces
+// fill it is worked out every load by lib/smokeRacks.ts, oldest rack into the
+// earliest slot. `content` is null until that has run.
+export interface RackItem {
+  type:          'rack'
+  key:           string
+  rank:          number
+  group:         RackGroup
+  content:       RackContent | null
+  /** Its saved day went by with the rack not marked Done. */
+  carried_from?: string
+}
+
+export type ListItem = ScheduleEntry | BreakItem | FutureItem | RackItem
 
 export const futureKey = (apptId: string, seq: number) => `future_${apptId}_${seq}`
 
@@ -126,7 +142,7 @@ export const WEIGHT_LABELS: Record<keyof PriorityWeights, string> = {
 
 export type SavedItem = {
   id?:                     string
-  kind?:                   'carcass' | 'break' | 'future'
+  kind?:                   'carcass' | 'break' | 'future' | 'rack'
   schedule_date?:          string
   appointment_id:          string | null
   appointment_customer_id: string | null
@@ -136,6 +152,19 @@ export type SavedItem = {
   break_date?:             string | null
   future_appointment_id?:  string | null
   future_seq?:             number | null
+  /** 'rack' rows: which kind of rack, its slot number, and — on the one
+   *  bookkeeping row per kind — the pieces already marked Done. */
+  rack_group?:             'ham' | 'bacon' | null
+  rack_seq?:               number | null
+  rack_done?:              string[] | null
+}
+
+/** Done marks out of a saved plan, whether or not the plan is still live — a
+ *  rack marked Done must stay done after the days it was planned on pass. */
+export function doneFromSaved(rows: SavedItem[]): Set<string> {
+  const out = new Set<string>()
+  for (const r of rows) if (r.kind === 'rack' && Array.isArray(r.rack_done)) for (const k of r.rack_done) out.add(k)
+  return out
 }
 
 // A saved plan stays live through the last day it describes — the day it was
@@ -301,7 +330,8 @@ export function carryForwardPastDays(list: ListItem[], today: string): ListItem[
       continue
     }
     if (!inPast) { kept.push(e); continue }
-    carried.push(e.type === 'carcass' ? { ...e, carried_from: day } : e)
+    // A rack whose day went by without a Done is still in the cooler too.
+    carried.push(e.type === 'carcass' || e.type === 'rack' ? { ...e, carried_from: day } : e)
   }
   if (carried.length === 0) return kept.map((e, i) => ({ ...e, rank: i + 1 }))
   let at = kept.findIndex(e => e.type === 'break' && !!e.break_date && e.break_date >= today)
@@ -479,6 +509,8 @@ export interface ScheduleData {
    *  Absent (or empty) means nobody ever scanned it in, which is why it is
    *  still hanging on the schedule. */
   carcassLinks:    Map<string, CarcassLink[]>
+  /** Smokehouse rack pieces already marked Done (lib/smokeRacks.ts). */
+  rackDone:        Set<string>
 }
 
 // How far out the Upcoming Bookings rail looks by default. The crew picks the
@@ -595,6 +627,7 @@ export async function loadScheduleData(todayISO: string): Promise<ScheduleData> 
     futureBookings,
     harvestDays: [...killDays.values()].sort((a, b) => a.date.localeCompare(b.date)),
     carcassLinks: harvest.carcassLinks,
+    rackDone:    doneFromSaved(savedAll),
   }
 }
 
@@ -877,7 +910,18 @@ export function buildEntries(
     }
   }
 
-  const combined = [...carcassWraps, ...breakWraps, ...futureWraps]
+  // Smokehouse rack slots that were given a day. Their contents are filled in
+  // afterwards (lib/smokeRacks.ts applyRacks), which also adds slots for racks
+  // nobody has placed yet.
+  const rackWraps = savedItems
+    .filter(s => s.kind === 'rack' && !s.rack_done && (s.rack_group === 'ham' || s.rack_group === 'bacon'))
+    .map(s => ({
+      item:  { type: 'rack' as const, key: `rack_${s.rack_group}_${s.rack_seq ?? s.manual_rank}`, rank: 0, group: s.rack_group as RackGroup, content: null } as ListItem,
+      saved: s.manual_rank as number | undefined,
+      score: Number.NEGATIVE_INFINITY,
+    }))
+
+  const combined = [...carcassWraps, ...breakWraps, ...futureWraps, ...rackWraps]
   const useSaved = savedItems.length > 0
 
   // A carcass the saved plan has never seen — hung since the last save — sorts
@@ -914,6 +958,8 @@ export interface CrewSection {
   harvest: HarvestDay[]
   /** Head killed on this cutting day itself, when there's a harvest booked too. */
   alsoKilling: number | null
+  /** Smokehouse racks to smoke and pack on this day. */
+  racks:   RackItem[]
 }
 
 /**
@@ -934,27 +980,29 @@ export interface CrewSection {
  */
 export function buildCrewSections(list: ListItem[], harvestDays: HarvestDay[], today: string): CrewSection[] {
   const rawSecs: CrewSection[] = []
-  let current: CrewSection = { key: 'first', date: null, entries: [], harvest: [], alsoKilling: null }
+  let current: CrewSection = { key: 'first', date: null, entries: [], harvest: [], alsoKilling: null, racks: [] }
   for (const item of list) {
     if (item.type === 'break') {
       rawSecs.push(current)
-      current = { key: item.key, date: item.break_date || null, entries: [], harvest: [], alsoKilling: null }
+      current = { key: item.key, date: item.break_date || null, entries: [], harvest: [], alsoKilling: null, racks: [] }
     } else if (item.type === 'carcass') {
       current.entries.push(item)
+    } else if (item.type === 'rack' && item.content) {
+      current.racks.push(item)
     }
   }
   rawSecs.push(current)
 
   const anyDated = rawSecs.some(s => s.date !== null)
 
-  const lead: CrewSection = { key: 'first', date: null, entries: [], harvest: [], alsoKilling: null }
+  const lead: CrewSection = { key: 'first', date: null, entries: [], harvest: [], alsoKilling: null, racks: [] }
   const rest: CrewSection[] = []
   for (const sec of rawSecs) {
     if (anyDated && sec.date === null) continue
-    if (sec.key === 'first' || (sec.date && sec.date < today)) lead.entries.push(...sec.entries)
+    if (sec.key === 'first' || (sec.date && sec.date < today)) { lead.entries.push(...sec.entries); lead.racks.push(...sec.racks) }
     else rest.push(sec)
   }
-  const secs = [lead, ...rest].filter(s => s.entries.length > 0)
+  const secs = [lead, ...rest].filter(s => s.entries.length > 0 || s.racks.length > 0)
 
   // Hang each kill day above the next cutting day after it, so a jump from
   // Wednesday to the following Tuesday says why instead of just looking like
@@ -1017,6 +1065,7 @@ export function rowLbs(item: ListItem, averages: CarcassAverages): { lbs: number
     return { lbs: avgLbsFor(item.species, averages), estimated: true }
   }
   if (item.type === 'future') return { lbs: avgLbsFor(item.species, averages), estimated: true }
+  if (item.type === 'rack') return { lbs: item.content?.lbs ?? 0, estimated: true }
   return { lbs: 0, estimated: false }
 }
 
@@ -1047,9 +1096,10 @@ export function dayLoads(list: ListItem[], averages: CarcassAverages): Map<strin
       seen.add(e.harvest_log_id)
     }
     const { lbs, estimated } = rowLbs(e, averages)
-    cur.head += 1
+    // A rack is pounds of work on the day but not an animal.
+    if (e.type !== 'rack') cur.head += 1
     cur.lbs  += lbs
-    if (estimated) { cur.estLbs += lbs; cur.estHead += 1 }
+    if (estimated) { cur.estLbs += lbs; if (e.type !== 'rack') cur.estHead += 1 }
   }
   return out
 }
