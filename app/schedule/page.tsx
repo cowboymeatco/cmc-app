@@ -1094,7 +1094,7 @@ function CalendarView({
                       </span>
                       {a.booking_no && <span title="Booking number. Type it on the QuickBooks invoice to tie the two together." style={{ fontSize: '0.68rem', color: 'var(--tan)', marginLeft: '0.5rem' }}>{a.booking_no}</span>}
                     </div>
-                    {a.created_at && <div style={{ fontSize: '0.72rem', color: 'var(--off-white)', marginTop: '0.35rem' }}>Booked {new Date(bookedOn(a) + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}</div>}
+                    {a.created_at && <div style={{ fontSize: '0.72rem', color: 'var(--off-white)', marginTop: '0.35rem' }}>Booked on {new Date(bookedOn(a) + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}</div>}
                     <KillDateLine appointmentId={a.id} version={moveCount} />
                   </div>
                   </div>
@@ -1139,7 +1139,7 @@ function ListView({ filtered, onEdit, onDelete, onNew }: {
       <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.88rem' }}>
         <thead>
           <tr style={{ background: 'rgba(0,0,0,0.4)' }}>
-            {['Harvest Date','Booked','Species','Head','Producer / Source','Customer(s)','Status','Instructions','Days Out',''].map(h => (
+            {['Harvest Date','Species','Head','Producer / Source','Customer(s)','Status','Instructions','Days Out',''].map(h => (
               <th key={h} style={{ padding: '0.75rem 1rem', textAlign: 'left', color: 'var(--light-brown)', fontSize: '0.68rem', letterSpacing: '0.12em', textTransform: 'uppercase', fontWeight: 600, whiteSpace: 'nowrap' }}>{h}</th>
             ))}
           </tr>
@@ -1150,8 +1150,9 @@ function ListView({ filtered, onEdit, onDelete, onNew }: {
             const someNeed = a.customers?.some(c => !c.linked_cutting_instruction_id)
             return (
               <tr key={a.id} style={{ borderTop: i>0 ? '1px solid rgba(166,120,90,0.1)' : undefined, background: STATUS_COLORS[a.status] ?? 'transparent' }}>
-                <td style={td()}>{new Date(a.harvest_date+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'})}</td>
-                <td style={{ ...td(), whiteSpace: 'nowrap' }}>{a.created_at ? new Date(bookedOn(a)+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'}) : '—'}</td>
+                <td style={td()}>{new Date(a.harvest_date+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'})}
+                  {a.created_at && <div style={{ fontSize: '0.72rem', color: 'var(--tan)', marginTop: '0.15rem' }}>booked {new Date(bookedOn(a)+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'})}</div>}
+                </td>
                 <td style={td()}><span style={{ color: speciesColor(a.species), fontWeight: 700 }}>{SPECIES_EMOJI[a.species] ?? ''} {a.species}</span></td>
                 <td style={td()}>{a.head_count}</td>
                 <td style={td()}>{a.source || '—'}{a.kill_only && <KillOnlyBadge />}{a.move_up && <MoveUpBadge />}</td>

@@ -106,10 +106,10 @@ export function MoveConfirm({ move, all, block, holiday, busy, error, onCancel, 
 export interface MoveNotice { text: string; bad?: boolean; undo?: () => void }
 
 /** Stays until it is closed or the next move, so Undo is still there after a
- *  phone call. */
+ *  phone call. Sits under the booking form (zIndex 50) so it never covers Save. */
 export function MoveBar({ notice, busy, onClose }: { notice: MoveNotice; busy: boolean; onClose: () => void }) {
   return (
-    <div role="status" style={{ position: 'fixed', left: 'var(--sidebar-w, 0px)', right: 0, bottom: 16, display: 'flex', justifyContent: 'center', padding: '0 4rem', zIndex: 55, pointerEvents: 'none' }}>
+    <div role="status" style={{ position: 'fixed', left: 'var(--sidebar-w, 0px)', right: 0, bottom: 16, display: 'flex', justifyContent: 'center', padding: '0 4rem', zIndex: 45, pointerEvents: 'none' }}>
       <div style={{ pointerEvents: 'auto', display: 'flex', alignItems: 'center', gap: '0.9rem', background: notice.bad ? '#4A1A12' : '#2A1408', border: `1px solid ${notice.bad ? 'rgba(239,68,68,0.6)' : 'rgba(201,168,130,0.55)'}`, borderRadius: 6, padding: '0.6rem 0.75rem 0.6rem 1rem', color: 'var(--cream)', fontSize: '0.88rem', boxShadow: '0 6px 24px rgba(0,0,0,0.5)' }}>
         <span>{notice.text}</span>
         {notice.undo && (
