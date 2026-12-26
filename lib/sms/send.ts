@@ -18,6 +18,7 @@
 import { supabaseAdmin } from '@/lib/supabaseAdmin'
 import { isoDate } from '@/lib/dates'
 import { isOptedOut } from '@/lib/sms/phone'
+import { checkBookedText } from '@/lib/sms/booked'
 import { CALLBACK_WAIT_MIN, DAILY_CAP, inSendHours, isLive } from '@/lib/sms/config'
 
 const enc = new TextEncoder()
@@ -102,11 +103,20 @@ export async function trySend(id: string, origin: string): Promise<{ sent: boole
   if (!inSendHours()) return { sent: false, note: 'Approved. It goes out after 8 AM.' }
   if ((await sentToday()) >= DAILY_CAP) return { sent: false, note: `Approved. Today's limit of ${DAILY_CAP} texts is reached, so it goes tomorrow.` }
 
-  const { data: row } = await supabaseAdmin.from('sms_outbox').select('id, phone, body, status, customer_id').eq('id', id).maybeSingle()
+  const { data: row } = await supabaseAdmin.from('sms_outbox').select('id, phone, body, status, customer_id, kind, source_id, meta').eq('id', id).maybeSingle()
   if (!row || row.status !== 'queued' || !row.phone) return { sent: false, note: 'Not waiting to send.' }
   if (await isOptedOut(row.phone)) {
     await supabaseAdmin.from('sms_outbox').update({ status: 'skipped', error: 'opted out (replied STOP)', updated_at: new Date().toISOString() }).eq('id', id).eq('status', 'queued')
     return { sent: false, note: 'That number replied STOP, so the text was skipped.' }
+  }
+
+  // A booked date text must match the booking as it stands this minute.
+  if (row.kind === 'booked') {
+    const c = await checkBookedText(row)
+    if (c === 'rewritten') return { sent: false, note: 'Not sent: the booking changed, so the text was rewritten. Check it and press Send again.' }
+    if (c === 'skipped') return { sent: false, note: 'Not sent, text skipped: that booking is cancelled or past.' }
+    if (c === 'no_date') return { sent: false, note: 'Not sent: the text no longer says the booked day. Fix it and press Send again.' }
+    if (c === 'unreadable') return { sent: false, note: 'Not sent yet: the booking could not be checked. It will try again.' }
   }
 
   const to = ready.live ? row.phone : (ready.testTo as string)
@@ -161,7 +171,7 @@ export async function sendQueued(origin: string): Promise<{ sent: number; flagge
   for (const q of queued ?? []) {
     const r = await trySend(q.id, origin)
     if (r.sent) sent++
-    else { note = r.note; if (!/skipped|Already/.test(r.note)) break }
+    else { note = r.note; if (!/skipped|Already|rewritten|no longer says|could not be checked/.test(r.note)) break }
   }
   return { sent, flagged, waiting: (queued?.length ?? 0) - sent, note }
 }

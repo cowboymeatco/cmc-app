@@ -121,6 +121,7 @@ export async function POST(req: NextRequest) {
       producer_qbo_name:         appt.producer_qbo_name ?? null,
       kill_only:                 !!appt.kill_only,
       move_up:                   !!appt.move_up,
+      ...(appt.came_in_by ? { came_in_by: appt.came_in_by } : {}),
     }])
     .select()
     .single()

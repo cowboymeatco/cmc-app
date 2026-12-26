@@ -11,6 +11,7 @@ import MoveHeadPanel from './MoveHeadPanel'
 import KillDateLine, { refreshKillDates } from './KillDateLine'
 import MoveUpList from './MoveUpList'
 import { MoveBar, MoveConfirm, apptName, shortDay, type MoveNotice, type PendingMove } from './MoveBooking'
+import { CAME_IN_BY } from '@/lib/cameInBy'
 import { Grip, MoveUpBadge, MOVE_UP_CLR } from './badges'
 import { useBookingDrag, type BookingDrag } from './useBookingDrag'
 import { bookedOn, byBookingOrder, canMove, moveUpList } from '@/lib/harvestCalendar'
@@ -282,6 +283,7 @@ export default function SchedulePage() {
 
   async function save() {
     if (!editing) return
+    if (!editing.id && !editing.came_in_by) { alert('Tap how this booking came in: phone call, text, walk in, online or our own animals.'); return }
     const full = weekWarning(editing)
     if (full && !confirm(`${full}\n\nBook it anyway?`)) return
     const over = overbookedBy(editing)
@@ -292,8 +294,20 @@ export default function SchedulePage() {
     }
     setSaving(true)
     const method = editing.id ? 'PATCH' : 'POST'
-    await fetch('/api/appointments', { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(editing) })
-    setSaving(false); setShowForm(false); setEditing(null); load()
+    // The form stays open when a save fails, so a booking taken on the phone
+    // is never lost without a word.
+    let saved: (Partial<HarvestAppointment> & { booked_text?: boolean }) | null = null
+    let why = 'No connection.'
+    try {
+      const res = await fetch('/api/appointments', { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(editing) })
+      const j = await res.json().catch(() => null)
+      if (res.ok) saved = j ?? {}
+      else why = j?.error ?? `HTTP ${res.status}`
+    } catch { /* why already says it */ }
+    setSaving(false)
+    if (!saved) { alert(`This booking did not save. ${why}`); return }
+    setShowForm(false); setEditing(null); load()
+    if (saved.booked_text) setNotice({ text: 'Booked. Their date is written and ready to text.', link: { href: '/texts', label: 'Review and send' } })
   }
 
   async function deleteAppt(id: string) {
@@ -1297,6 +1311,22 @@ function Modal({ editing, saving, weekWarning, onChange, onSave, onClose, onMove
           </Field>
         </div>
 
+        {/* Charlie, 2026-12-26: count who books by text for 30 days before
+            building anything that answers them. Asked once per new booking. */}
+        <Field label="How did it come in?">
+          <div style={{ display:'flex', gap:'0.4rem', flexWrap:'wrap', marginBottom:'1rem' }}>
+            {CAME_IN_BY.map(o => {
+              const on = editing.came_in_by === o.key
+              return (
+                <button key={o.key} type="button" aria-pressed={on} onClick={()=>onChange(prev=>prev ? {...prev, came_in_by: o.key} : prev)}
+                  style={{ ...btnStyle(on ? 'var(--med-brown)' : 'transparent', on ? 'var(--cream)' : 'var(--tan)'), border:`1px solid ${on ? 'var(--light-brown)' : 'rgba(166,120,90,0.3)'}`, minHeight: 40 }}>
+                  {o.label}
+                </button>
+              )
+            })}
+          </div>
+        </Field>
+
         {weekWarning && (
           <div style={{ margin:'0 0 1rem', padding:'0.6rem 0.85rem', background:'rgba(245,158,11,0.12)', border:'1px solid rgba(245,158,11,0.45)', borderRadius:'4px', color:'#F59E0B', fontSize:'0.83rem', lineHeight:1.4 }}>
             ⚠️ {weekWarning} Saving will ask you to confirm.
@@ -1318,6 +1348,11 @@ function Modal({ editing, saving, weekWarning, onChange, onSave, onClose, onMove
         <div style={{height:'0.75rem'}}/>
         <Field label="Producer Phone / Email">
           <input value={editing.producer_contact??''} onChange={e=>onChange({...editing,producer_contact:e.target.value})} style={inputStyle()} placeholder="Phone or email — for scheduling contact" />
+          {!editing.id && (editing.came_in_by === 'phone' || editing.came_in_by === 'walk_in') && (
+            <div style={{ marginTop:'0.35rem', fontSize:'0.76rem', color:'var(--tan)' }}>
+              With a cell number here, the app writes a text with their date for you to send.
+            </div>
+          )}
         </Field>
         <div style={{height:'0.75rem'}}/>
         <Field label="Notes">

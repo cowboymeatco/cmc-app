@@ -4,6 +4,7 @@ import { isStaff } from '@/lib/sms/staff'
 import { normPhone, rememberPhone, isOptedOut } from '@/lib/sms/phone'
 import { sendReadiness } from '@/lib/sms/send'
 import { STOP_LINE } from '@/lib/sms/templates'
+import { refreshBookedDrafts } from '@/lib/sms/booked'
 
 // The texts desk: list drafts and recent texts, edit a draft, set its number,
 // skip it. Approving is /api/texts/approve.
@@ -13,14 +14,19 @@ const COLS = 'id, created_at, kind, customer_name, phone, phone_source, phone_ch
 export async function GET(req: NextRequest) {
   if (!(await isStaff(req))) return NextResponse.json({ error: 'staff_sign_in_required' }, { status: 401 })
   const view = req.nextUrl.searchParams.get('view') ?? 'drafts'
+  if (view === 'booked') await refreshBookedDrafts()
   let q = supabaseAdmin.from('sms_outbox').select(COLS)
-  if (view === 'drafts') q = q.eq('status', 'draft').order('created_at', { ascending: true }).limit(200)
+  // Booked dates have their own list, newest first, so they don't sit at the
+  // bottom of the status texts.
+  if (view === 'booked') q = q.eq('status', 'draft').eq('kind', 'booked').order('created_at', { ascending: false }).limit(200)
+  else if (view === 'drafts') q = q.eq('status', 'draft').neq('kind', 'booked').order('created_at', { ascending: true }).limit(200)
   else q = q.neq('status', 'draft').order('updated_at', { ascending: false }).limit(150)
   const { data, error } = await q
   if (error) return NextResponse.json({ error: error.message }, { status: 500 })
   const { count } = await supabaseAdmin.from('sms_outbox').select('id', { count: 'exact', head: true }).eq('status', 'draft')
+  const { count: booked } = await supabaseAdmin.from('sms_outbox').select('id', { count: 'exact', head: true }).eq('status', 'draft').eq('kind', 'booked')
   const r = sendReadiness()
-  return NextResponse.json({ texts: data ?? [], drafts: count ?? 0, sending: { ok: r.ok, live: r.live, reason: r.reason ?? null } })
+  return NextResponse.json({ texts: data ?? [], drafts: count ?? 0, booked: booked ?? 0, sending: { ok: r.ok, live: r.live, reason: r.reason ?? null } })
 }
 
 /** { id, body? , phone?, remember?, skip?, skipped_by? } */

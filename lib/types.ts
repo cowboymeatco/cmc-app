@@ -1,3 +1,4 @@
+import type { CameInBy } from './cameInBy'
 // ── Customers ─────────────────────────────────────────────────────────────────
 
 export interface Customer {
@@ -77,6 +78,9 @@ export interface HarvestAppointment {
   /** Wants an earlier kill day if one opens. Set at booking (desk or portal);
    *  puts the booking on the Harvest Calendar's Move up list. */
   move_up?: boolean
+  /** How the booking reached us (lib/cameInBy.ts). Empty on bookings made
+   *  before 2026-12-26. */
+  came_in_by?: CameInBy | null
   /** Breed / weight / description the producer typed in the portal's schedule form. */
   animal_description?: string | null
   /** True when the producer booked it themselves in the portal. */

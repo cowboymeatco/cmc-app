@@ -1,8 +1,9 @@
 'use client'
 import { useCallback, useEffect, useState } from 'react'
+import IncomingTexts from './IncomingTexts'
 
-// The texts desk. The app drafts a status text for each event (ready for
-// release, picked up, producer's last share out, paid, retail order ready);
+// The texts desk. The app drafts the date for each caller the desk books, and a
+// status text for each event (ready for release, picked up, producer's last share out, paid, retail order ready);
 // nothing goes to a customer until someone here presses Send.
 
 const C = {
@@ -38,6 +39,7 @@ interface Text {
 interface Sending { ok: boolean; live: boolean; reason: string | null }
 
 const KIND: Record<string, string> = {
+  booked:             'Booked date',
   ready_release:      'Ready for pickup',
   picked_up:          'Picked up',
   producer_picked_up: 'Producer: all shares out',
@@ -63,8 +65,12 @@ function when(iso: string | null) {
   return new Date(iso).toLocaleString('en-US', { timeZone: 'America/Denver', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
 }
 
+type View = 'booked' | 'drafts' | 'incoming' | 'history'
+
 export default function TextsPage() {
-  const [view, setView]       = useState<'drafts' | 'history'>('drafts')
+  const [view, setView]       = useState<View>('booked')
+  const [booked, setBooked]   = useState(0)
+  const [chose, setChose]     = useState(false)
   const [texts, setTexts]     = useState<Text[]>([])
   const [sending, setSending] = useState<Sending | null>(null)
   const [loading, setLoading] = useState(true)
@@ -80,20 +86,25 @@ export default function TextsPage() {
   // Bumped to reload; the fetch itself lives in the effect.
   const [tick, setTick] = useState(0)
   const load = useCallback(() => { setLoading(true); setTick(n => n + 1) }, [])
-  const pick = (v: 'drafts' | 'history') => { if (v !== view) { setLoading(true); setTexts([]); setView(v) } }
+  const pick = (v: View) => { setChose(true); if (v !== view) { setLoading(true); setTexts([]); setView(v) } }
 
   useEffect(() => {
+    if (view === 'incoming') return   // that list loads itself
     let live = true
     fetch(`/api/texts?view=${view}`)
       .then(async r => {
         const j = await r.json()
         if (!r.ok) throw new Error(j.error === 'staff_sign_in_required' ? 'Sign in with the shop passcode first.' : (j.error ?? 'Could not load texts.'))
-        if (live) { setTexts(j.texts); setSending(j.sending); setErr(null) }
+        if (!live) return
+        setBooked(j.booked ?? 0); setSending(j.sending); setErr(null)
+        // Opens on booked dates while any wait, otherwise on the status texts.
+        if (view === 'booked' && !j.texts.length && !chose) { setView('drafts'); return }
+        setTexts(j.texts)
       })
       .catch(e => { if (live) setErr(e instanceof Error ? e.message : String(e)) })
       .finally(() => { if (live) setLoading(false) })
     return () => { live = false }
-  }, [view, tick])
+  }, [view, tick, chose])
 
   return (
     <div style={{ minHeight: '100vh', background: C.darkBrown, color: C.cream }}>
@@ -115,25 +126,27 @@ export default function TextsPage() {
           </div>
         )}
 
-        <div style={{ display: 'flex', gap: 8, marginBottom: 14 }}>
-          {(['drafts', 'history'] as const).map(v => (
+        <div style={{ display: 'flex', gap: 8, marginBottom: 14, flexWrap: 'wrap' }}>
+          {(['booked', 'drafts', 'incoming', 'history'] as const).map(v => (
             <button key={v} onClick={() => pick(v)} style={{
               background: view === v ? C.medBrown : 'transparent', color: C.cream, border: `1px solid ${C.medBrown}`,
               borderRadius: 6, padding: '6px 14px', cursor: 'pointer', fontSize: 14,
-            }}>{v === 'drafts' ? 'Waiting for you' : 'Sent and skipped'}</button>
+            }}>{v === 'booked' ? `Booked dates${booked ? ` (${booked})` : ''}` : v === 'drafts' ? 'Status texts' : v === 'incoming' ? 'Incoming' : 'Sent and skipped'}</button>
           ))}
           <button onClick={load} style={{ marginLeft: 'auto', background: 'transparent', color: C.tan, border: 'none', cursor: 'pointer', fontSize: 13 }}>Refresh</button>
         </div>
 
-        {err && <p style={{ color: C.red }}>{err}</p>}
-        {loading && !texts.length && <p style={{ color: C.tan }}>Loading…</p>}
-        {!loading && !err && !texts.length && (
-          <p style={{ color: C.tan }}>{view === 'drafts' ? 'Nothing waiting. New drafts show up here every 15 minutes.' : 'No texts yet.'}</p>
+        {view !== 'incoming' && err && <p style={{ color: C.red }}>{err}</p>}
+        {view === 'incoming' && <IncomingTexts key={tick} />}
+        {view !== 'incoming' && loading && !texts.length && <p style={{ color: C.tan }}>Loading…</p>}
+        {view !== 'incoming' && !loading && !err && !texts.length && (
+          <p style={{ color: C.tan }}>{view === 'booked' ? 'No booked dates waiting. One shows up here when a caller is booked with a cell number.' : view === 'drafts' ? 'Nothing waiting. New drafts show up here every 15 minutes.' : 'No texts yet.'}</p>
         )}
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          {texts.map(t => view === 'drafts'
-            ? <DraftCard key={t.id} t={t} me={me} onDone={load} />
+          {texts.map(t => view === 'drafts' || view === 'booked'
+            // A rewritten text gets a fresh card, so an old date can't linger in the box.
+            ? <DraftCard key={`${t.id}:${t.body}`} t={t} me={me} onDone={load} />
             : <HistoryRow key={t.id} t={t} />)}
         </div>
       </main>

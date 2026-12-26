@@ -10,10 +10,10 @@ import { normPhone } from '@/lib/sms/phone'
 //     Optional last step of the send Zap, after MessageDesk Reach "Send
 //     Message to Contact": records MessageDesk's message id, or a failure.
 //     token is the per-text HMAC the app handed Zapier.
-// { kind: 'inbound', phone, body }  + header x-cmc-secret: SMS_HOOK_SECRET
-//     The opt-out Zap: MessageDesk "Message Received", filtered in Zapier to
-//     STOP-type and START-type words only, so ordinary replies stay in
-//     MessageDesk and cost no Zapier tasks.
+// { kind: 'inbound', phone, body, message_id? }  + header x-cmc-secret: SMS_HOOK_SECRET
+//     MessageDesk "Message Received", every text, no word filter (Charlie,
+//     2026-12-26: count who asks for a kill date). One Zapier task per text.
+//     Shows on /texts under Incoming; STOP and START words also work here.
 
 const STOP_WORDS = /^\s*(stop|stopall|unsubscribe|cancel|end|quit|revoke|optout|opt out)\s*[.!]*\s*$/i
 const START_WORDS = /^\s*(start|unstop)\s*[.!]*\s*$/i
@@ -41,7 +41,8 @@ export async function POST(req: NextRequest) {
   if (kind === 'inbound') {
     if (!inboundSecretOk(req.headers.get('x-cmc-secret'))) return NextResponse.json({ error: 'bad secret' }, { status: 401 })
     const phone = normPhone(b.phone)
-    const body = String(b.body ?? '').slice(0, 300)
+    const body = String(b.body ?? '').slice(0, 1600)
+    const msgId = b.message_id ? String(b.message_id).slice(0, 120) : ''
     if (!phone) return NextResponse.json({ error: 'phone required' }, { status: 400 })
     if (STOP_WORDS.test(body)) {
       await supabaseAdmin.from('sms_opt_outs').upsert([{ phone, source: 'reply', body }], { onConflict: 'phone' })
@@ -51,7 +52,13 @@ export async function POST(req: NextRequest) {
     } else if (START_WORDS.test(body)) {
       await supabaseAdmin.from('sms_opt_outs').delete().eq('phone', phone)
     }
-    await supabaseAdmin.from('sms_log').insert([{ phone, direction: 'inbound', body }])
+    // Zapier may hand over the same text twice; keep it once.
+    if (msgId) {
+      const { data: seen } = await supabaseAdmin.from('sms_log').select('id').eq('direction', 'inbound').eq('messagedesk_message_id', msgId).limit(1)
+      if (seen?.length) return NextResponse.json({ ok: true, duplicate: true })
+    }
+    const { error } = await supabaseAdmin.from('sms_log').insert([{ phone, direction: 'inbound', body, messagedesk_message_id: msgId }])
+    if (error) return NextResponse.json({ error: error.message }, { status: 500 })
     return NextResponse.json({ ok: true })
   }
 

@@ -6,6 +6,8 @@
 // Hours as on the website (PR #18, Dec 6): Mon to Fri 9 to 5, Sat 10 to 2.
 // MessageDesk caps a message at 1,200 characters; these run about 250.
 
+import { dateLabel } from '@/lib/dates'
+
 export const STOP_LINE = 'Reply STOP to opt out.'
 const HOURS = 'Pickup hours are Mon to Fri 9 to 5 and Sat 10 to 2 at 1109 Front St, Forsyth.'
 
@@ -79,6 +81,24 @@ export function paidText(o: { name: string; amount: number; doc?: string | null 
 /** The line a paid text adds when it rides on a same-day picked-up text. */
 export function paidLine(o: { amount: number; doc?: string | null }) {
   return `We also received your payment of $${o.amount.toFixed(2)}${o.doc ? ` on invoice ${o.doc}` : ''}.`
+}
+
+/** "Feb 25", as every booked date text has to say it. */
+export const bookedDay = (iso: string) => dateLabel(iso, { month: 'short', day: 'numeric' })
+
+/** "You're booked: 2 beef, Thu, Feb 25." No name: the booking often carries a
+ *  ranch or a last name first. */
+export function bookedText(o: { harvest_date: string; species: string; head: number }) {
+  const word = speciesWord(o.species)
+  const plural = o.head === 1 ? '' : 's'
+  const what = word === 'beef' ? 'beef' : `${word === 'pork' ? 'hog' : word || 'animal'}${plural}`
+  const day = `${dateLabel(o.harvest_date, { weekday: 'short' })} ${bookedDay(o.harvest_date)}`
+  return [
+    `Cowboy Meat Co: You're booked: ${o.head} ${what}, ${day}.`,
+    'Next time, just text this number for a date.',
+    'Fill out your cut card at cowboymeats.com. Thank you.',
+    STOP_LINE,
+  ].join(' ')
 }
 
 export function retailReadyText(o: { name: string }) {

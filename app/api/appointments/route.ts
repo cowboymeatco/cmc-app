@@ -7,6 +7,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabaseAdmin'
 import { linkCustomers, type AppointmentSlot } from '@/lib/appointmentCustomers'
 import { moveCarcasses } from '@/lib/appointmentMoves'
+import { isCameInBy } from '@/lib/cameInBy'
+import { draftBookedText } from '@/lib/sms/booked'
 
 // GET /api/appointments â€” list appointments
 //   ?date=YYYY-MM-DD  â€” only that harvest date
@@ -183,13 +185,15 @@ export async function POST(req: NextRequest) {
       rush:                     !!body.rush,
       // Wants an earlier kill day if one opens — Charlie, 2026-12-26.
       move_up:                  !!body.move_up,
+      // How it reached us, for the 30 day count (Charlie, 2026-12-26).
+      ...(isCameInBy(body.came_in_by) ? { came_in_by: body.came_in_by } : {}),
     }])
     .select()
     .single()
 
   if (error) return NextResponse.json({ error: error.message }, { status: 500 })
   await rememberQboLinks(data)
-  return NextResponse.json(data)
+  return NextResponse.json({ ...data, booked_text: await draftBookedText(data) })
 }
 
 // Moving an appointment to another day, once its animals are already checked in,
