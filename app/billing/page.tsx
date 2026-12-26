@@ -3,7 +3,6 @@
 import { useEffect, useState, useCallback } from 'react'
 import Link from 'next/link'
 import InvoiceSlips, { SlipInvoice } from '@/components/InvoiceSlips'
-import CloverCapitalCard from '@/components/CloverCapitalCard'
 import CloverDailySales from '@/components/CloverDailySales'
 import RegisterPayments from '@/components/RegisterPayments'
 
@@ -947,9 +946,6 @@ Only do this if the invoice was deleted on purpose or re-done under a new number
             )}
           </div>
         )}
-
-        {/* ── Clover Capital advance ─────────────────────────────────── */}
-        <CloverCapitalCard />
 
         {/* ── Invoice tickets paid at the register → QuickBooks ──────── */}
         <RegisterPayments />
