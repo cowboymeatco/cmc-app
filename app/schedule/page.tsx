@@ -185,7 +185,7 @@ export default function SchedulePage() {
   const [rangeAnchor,  setRangeAnchor]  = useState<string | null>(null)
   const [batchType,    setBatchType]    = useState<'closed' | 'full'>('closed')
   const [batchReason,  setBatchReason]  = useState('')
-  const [capacity,     setCapacity]     = useState<{ days_on_hand: number; max_cooler_days: number; available_eq: number; settings: { hogs_per_beef: number; lambs_per_beef: number } } | null>(null)
+  const [capacity,     setCapacity]     = useState<{ days_on_hand: number; available_eq: number; settings: { max_cooler_days: number } } | null>(null)
   // The weekly limit, the open days and the cutting pace (/api/schedule/pace).
   const [rules,        setRules]        = useState<KillRules>(KILL_RULE_DEFAULTS)
   const [pace,         setPace]         = useState<PaceNumbers | null>(null)
@@ -512,7 +512,7 @@ export default function SchedulePage() {
 
         {/* Capacity mini-banner */}
         {capacity && (() => {
-          const ratio = capacity.days_on_hand / capacity.max_cooler_days
+          const ratio = capacity.days_on_hand / capacity.settings.max_cooler_days
           const clr   = ratio >= 1 ? '#EF4444' : ratio >= 0.75 ? '#F59E0B' : '#4CAF50'
           const pct   = Math.min(100, ratio * 100)
           const avail = capacity.available_eq
@@ -525,7 +525,7 @@ export default function SchedulePage() {
                   <div style={{ height: '100%', width: `${pct}%`, background: clr, borderRadius: 99, transition: 'width 0.4s' }} />
                 </div>
                 <span style={{ fontSize: '0.85rem', fontWeight: 700, color: clr, flexShrink: 0 }}>
-                  {capacity.days_on_hand.toFixed(1)} / {capacity.max_cooler_days} days
+                  {capacity.days_on_hand.toFixed(1)} / {capacity.settings.max_cooler_days} days
                 </span>
                 {avail <= 0 && <span style={{ fontSize: '0.78rem', color: '#EF4444', marginLeft: '0.25rem', fontWeight: 600 }}>⚠ At capacity</span>}
                 <span style={{ marginLeft: 'auto', fontSize: '0.72rem', color: 'rgba(166,120,90,0.45)', flexShrink: 0 }}>View details →</span>

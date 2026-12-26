@@ -97,7 +97,7 @@ export default function PaceCard({ all, cal, pace, drag, onOpenDay, onLimit }: {
         </>
       )}
 
-      {raise !== null && (
+      {raise !== null && !back && (
         <div style={{ ...line, display: 'flex', alignItems: 'center', gap: '0.7rem', flexWrap: 'wrap' }}>
           <span>The crew cut {pace.cut_weeks.map(w => fmtUnits(w.units)).join(' and ')} units the last two full weeks, over your limit of {fmtUnits(limit)}.</span>
           <button disabled={busy} onClick={async () => {

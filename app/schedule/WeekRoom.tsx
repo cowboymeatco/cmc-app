@@ -32,8 +32,8 @@ export default function WeekRoom({ date, cal, cutDays, onChanged }: {
     try {
       const res = await fetch('/api/schedule/open-days', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ date, units: value }) })
       const d = await res.json().catch(() => ({}))
-      if (!res.ok) setErr(d?.error ?? `That did not save (HTTP ${res.status}).`)
-      onChanged()
+      if (res.ok) onChanged()
+      else setErr(d?.error ?? `That did not save (HTTP ${res.status}).`)
     } catch { setErr('No connection, so nothing was changed. Try again.') }
     setBusy(false)
   }
