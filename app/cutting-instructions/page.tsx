@@ -612,6 +612,24 @@ const V2_ADDON_CELL: React.CSSProperties = { background: 'rgba(240,192,64,0.08)'
 const V2_LBL: React.CSSProperties = { fontSize: '0.67rem', color: 'var(--light-brown)', letterSpacing: '0.1em', textTransform: 'uppercase', marginBottom: '0.2rem' }
 const V2_VAL: React.CSSProperties = { fontSize: '0.88rem', color: 'var(--cream)' }
 
+// data.preset as the cut card form saves it (cmc-platform presets.ts):
+// { id, untouched, changed }. Older cards carry none.
+const PRESET_LABELS: Record<string, string> = {
+  'cowboys-choice': "Cowboy's Choice",
+  'steak-heavy':    'Steak Heavy',
+  'roast-heavy':    'Roast Heavy',
+  'ground-heavy':   'Ground Beef Heavy',
+  'build-your-own': 'Build Your Own',
+}
+function presetText(p: unknown): string | undefined {
+  if (!p || typeof p !== 'object') return undefined
+  const { id, untouched } = p as { id?: unknown; untouched?: unknown }
+  if (typeof id !== 'string' || !id) return undefined
+  const label = PRESET_LABELS[id] ?? id
+  if (id === 'build-your-own') return label
+  return untouched === true ? `${label}, no changes` : `${label}, with changes`
+}
+
 function V2Field({ label, value, addon }: { label: string; value?: string; addon?: boolean }) {
   if (!value) return null
   return (
@@ -673,6 +691,10 @@ function renderV2Detail(ci: RawInstruction) {
         {/* Grinding it all replaces every primal answer, so it reads up here
             with the portion rather than as a missing section below. */}
         <V2Field label="Cut Style" value={d.grindWhole ? 'GRIND WHOLE ANIMAL — no steaks or roasts' : undefined} />
+        {/* Which beef preset the card started from on the cut card form, and
+            whether the customer changed it — the basis for a future
+            untouched-card discount (Charlie, 2026-12-19). */}
+        <V2Field label="Started From" value={isBeef && !d.grindWhole ? presetText(d.preset) : undefined} />
         {/* Asked once for the whole order, so it lives here rather than on each cut. */}
         <V2Field label="Steaks Per Pack" value={d.steakPack} />
         <V2Field label="Notes" value={d.notes} />
