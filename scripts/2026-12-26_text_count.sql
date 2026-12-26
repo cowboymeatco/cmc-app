@@ -2,8 +2,7 @@
 -- Thirty days of counting before any AI is built. Plan:
 -- /mnt/project-files/text-booking/plan.md, step 1.
 --
--- NOT YET APPLIED. Run it on Charlie's go and BEFORE the app that uses it is
--- merged: a new booking carries came_in_by and is refused without the column.
+-- Applied 2026-12-26 on Charlie's "Yes, add the fields".
 --
 --   harvest_appointments.came_in_by   how the booking reached us, tapped at booking
 --   sms_log.asked_for_date            did this incoming text ask for a kill date
