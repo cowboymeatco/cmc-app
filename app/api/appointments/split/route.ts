@@ -99,6 +99,9 @@ export async function POST(req: NextRequest) {
   const { data: created, error: cErr } = await supabaseAdmin
     .from('harvest_appointments')
     .insert([{
+      // The split-off head keep the original booking's place in line: the
+      // Harvest Calendar lists each day by when the booking was made.
+      created_at:                appt.created_at,
       harvest_date:              toDate,
       receive_date:              null,
       species:                   appt.species,
@@ -117,6 +120,7 @@ export async function POST(req: NextRequest) {
       producer_qbo_customer_id:  appt.producer_qbo_customer_id ?? null,
       producer_qbo_name:         appt.producer_qbo_name ?? null,
       kill_only:                 !!appt.kill_only,
+      move_up:                   !!appt.move_up,
     }])
     .select()
     .single()

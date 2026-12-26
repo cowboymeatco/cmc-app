@@ -106,7 +106,7 @@ export default function SmokehouseBookPanel() {
       setData(json)
       setErr(null)
     } catch (e) {
-      setErr(e instanceof Error ? e.message : 'Could not read the harvest schedule')
+      setErr(e instanceof Error ? e.message : 'Could not read the Harvest Calendar')
     } finally {
       setBusy(false)
     }
@@ -144,7 +144,7 @@ export default function SmokehouseBookPanel() {
       </div>
 
       {err && <div style={{ color: C.yellow, fontSize: '0.8rem' }}>{err}</div>}
-      {busy && !data && <div style={{ color: C.lightBrown, fontSize: '0.8rem' }}>Reading the harvest schedule…</div>}
+      {busy && !data && <div style={{ color: C.lightBrown, fontSize: '0.8rem' }}>Reading the Harvest Calendar…</div>}
 
       {data && data.headTotal === 0 && (
         <div style={{ color: C.lightBrown, fontSize: '0.8rem', lineHeight: 1.7 }}>

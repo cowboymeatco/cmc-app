@@ -6,6 +6,7 @@ import { NextRequest, NextResponse } from 'next/server'
 // and only those — run on the service role. Server-side only.
 import { supabaseAdmin } from '@/lib/supabaseAdmin'
 import { linkCustomers, type AppointmentSlot } from '@/lib/appointmentCustomers'
+import { moveCarcasses } from '@/lib/appointmentMoves'
 
 // GET /api/appointments â€” list appointments
 //   ?date=YYYY-MM-DD  â€” only that harvest date
@@ -180,6 +181,8 @@ export async function POST(req: NextRequest) {
       // Billed as flat fees (price list: outdoor_kill, rush) — Charlie, 2026-11-11.
       outdoor_kill:             !!body.outdoor_kill,
       rush:                     !!body.rush,
+      // Wants an earlier kill day if one opens — Charlie, 2026-12-26.
+      move_up:                  !!body.move_up,
     }])
     .select()
     .single()
@@ -238,38 +241,6 @@ async function recordRoll(id: string, fromDate: string, toDate: string) {
     }])
   } catch {
     // The move itself matters more than the paper trail.
-  }
-}
-
-// Moving a booking moves its carcasses with it.
-//
-// Part A seeds a harvest_log row per head as soon as the booking is on a day,
-// and that row carries its own harvest_date. Rescheduling the appointment left
-// those rows behind, so an animal taken off the schedule went on standing in
-// Part B of a kill day it was no longer part of (Jill, 2026-08-25 - Wibaux
-// Belles was still on the 8/25 list after the booking moved to 9/3).
-//
-// A row that has real harvest data on it stays put: weights, a knock time or a
-// finished Part B mean the animal was killed that day, and a kill record is a
-// record of a day, not of a booking. Same test the Harvest Log's delete guard
-// uses before it warns.
-async function moveCarcasses(apptId: string, toDate: string) {
-  try {
-    const { data: logs } = await supabaseAdmin
-      .from('harvest_log')
-      .select('id, hot_carcass_weight_lbs, live_weight_lbs, part_b_complete, knock_time')
-      .eq('appointment_id', apptId)
-
-    const unharvested = (logs ?? []).filter(l =>
-      l.hot_carcass_weight_lbs == null && l.live_weight_lbs == null && !l.part_b_complete && !l.knock_time)
-    if (unharvested.length === 0) return
-
-    await supabaseAdmin
-      .from('harvest_log')
-      .update({ harvest_date: toDate })
-      .in('id', unharvested.map(l => l.id))
-  } catch {
-    // Same rule as the roll log: the booking's move is what matters.
   }
 }
 

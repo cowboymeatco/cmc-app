@@ -202,7 +202,7 @@ export default function MasterCalendar() {
   return (
     <div style={{ minHeight: '100vh', background: C.darkBrown }}>
       <header style={{ background: C.dark, borderBottom: '1px solid rgba(166,120,90,0.3)', padding: '0 2rem', height: 72, display: 'flex', alignItems: 'center', gap: '1rem' }}>
-        <Link href="/schedule" style={{ color: C.lightBrown, textDecoration: 'none', fontSize: '0.82rem' }}>← Schedule</Link>
+        <Link href="/schedule" style={{ color: C.lightBrown, textDecoration: 'none', fontSize: '0.82rem' }}>← Harvest Calendar</Link>
         <span style={{ color: 'rgba(166,120,90,0.3)' }}>|</span>
         <div>
           <h1 style={{ fontFamily: 'Georgia, serif', fontSize: '1.1rem', fontWeight: 700, color: C.cream, textTransform: 'uppercase', letterSpacing: '0.08em', margin: 0 }}>Master Calendar</h1>
