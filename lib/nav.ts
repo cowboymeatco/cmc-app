@@ -46,7 +46,7 @@ export const NAV_GROUPS: NavGroup[] = [
   {
     id: 'production', label: 'Production',
     items: [
-      { href: '/schedule',     label: 'Schedule',            icon: '📅', badge: 'schedule' },
+      { href: '/schedule',     label: 'Harvest Calendar',    icon: '📅', badge: 'schedule' },
       { href: '/calendar',     label: 'Master Calendar',     icon: '🗓️' },
       { href: '/receiving',    label: 'Receiving',           icon: '📦', badge: 'receiving' },
       { href: '/harvest',      label: 'Harvest',             icon: '🐄', badge: 'harvest' },

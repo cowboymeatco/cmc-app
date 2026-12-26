@@ -586,8 +586,8 @@ Save anyway?`
         <div style={{ background: 'rgba(217,119,6,0.12)', border: `1px solid ${C.yellow}66`, borderRadius: 4, padding: '0.7rem 1rem', marginBottom: '0.85rem', color: C.yellow, fontSize: '0.85rem', fontWeight: 600, lineHeight: 1.4 }}>
           ⚠ Head-count mismatch: this appointment is booked for <strong>{appt.head_count} head</strong>, but <strong>{rows.length}</strong> {rows.length === 1 ? 'animal was' : 'animals were'} checked in at receiving.{' '}
           {rows.length > appt.head_count
-            ? 'If an extra was a mis-count, expand it below and use “Remove animal.” Otherwise update the head count on the Schedule.'
-            : 'Check in the missing animal(s) at Receiving, or update the head count on the Schedule.'}
+            ? 'If an extra was a mis-count, expand it below and use “Remove animal.” Otherwise update the head count on the Harvest Calendar.'
+            : 'Check in the missing animal(s) at Receiving, or update the head count on the Harvest Calendar.'}
         </div>
       )}
 

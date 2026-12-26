@@ -132,7 +132,7 @@ export default function SharesTab() {
       <section>
         <h2 style={H2}>Our animals coming up</h2>
         {!loading && bookings.length === 0 && (
-          <div style={{ color: C.lightBrown, fontSize: '0.85rem' }}>No CMC animals booked from today on. Book them on the schedule and they show up here.</div>
+          <div style={{ color: C.lightBrown, fontSize: '0.85rem' }}>No CMC animals booked from today on. Book them on the Harvest Calendar and they show up here.</div>
         )}
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(340px, 1fr))', gap: '0.75rem' }}>
           {bookings.map(b => {

@@ -220,7 +220,7 @@ export default function CapacityPage() {
           </span>
         </div>
         <Link href="/schedule" style={{ color: C.lightBrown, fontSize: '0.82rem', textDecoration: 'none' }}>
-          Open Schedule →
+          Open Harvest Calendar →
         </Link>
       </header>
 
