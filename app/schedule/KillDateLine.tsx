@@ -12,7 +12,7 @@ interface KillProj {
   held_by: string | null; slip_days: number | null; card_in: boolean; oversize: boolean
 }
 
-// One fetch per page load, shared by every card.
+// One fetch, shared by every card, until a booking moves (refreshKillDates).
 let cache: Promise<Map<string, KillProj>> | null = null
 function loadProjections(): Promise<Map<string, KillProj>> {
   if (!cache) {
@@ -23,16 +23,19 @@ function loadProjections(): Promise<Map<string, KillProj>> {
   }
   return cache
 }
+/** A move changes the line, so every projected date is worked out again. */
+export function refreshKillDates() { cache = null }
 
 const day = (iso: string) => new Date(iso + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })
 
-export default function KillDateLine({ appointmentId }: { appointmentId: string }) {
+/** `version` changes when a booking moves, to read the new projection. */
+export default function KillDateLine({ appointmentId, version = 0 }: { appointmentId: string; version?: number }) {
   const [p, setP] = useState<KillProj | null | undefined>(undefined)
   useEffect(() => {
     let live = true
     loadProjections().then(m => { if (live) setP(m.get(appointmentId) ?? null) })
     return () => { live = false }
-  }, [appointmentId])
+  }, [appointmentId, version])
   if (!p) return null   // loading, already killed, or a past booking
 
   const moved = p.projected && p.projected !== p.requested

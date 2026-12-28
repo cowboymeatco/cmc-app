@@ -24,8 +24,8 @@ const FIELDS: Field[] = [
   { key: 'cooler_capacity_eq',      label: 'Cooler rail, beef-equivalents', kind: 'num' },
   { key: 'beef_head_per_kill_day',  label: 'Beef head per kill day', kind: 'num' },
   { key: 'small_head_per_kill_day', label: 'Hogs/lambs/goats per kill day', kind: 'num' },
-  { key: 'beef_kill_weekdays',      label: 'Beef kill days', kind: 'days' },
-  { key: 'small_kill_weekdays',     label: 'Small-animal kill days', kind: 'days' },
+  // Any animal on any kill day (Charlie, 2026-12-26). Saved to both columns.
+  { key: 'beef_kill_weekdays',      label: 'Kill days, any animal', kind: 'days' },
   { key: 'cut_weekdays',            label: 'Cut days', kind: 'days' },
   { key: 'cut_hcw_lbs_per_week',    label: 'Crew pace, hanging lb a week (blank = measured)', kind: 'numOrMeasured' },
   { key: 'truck_runs_per_week',     label: 'Truck runs a week', kind: 'num' },
@@ -86,6 +86,7 @@ export default function KillDatePanel() {
       if (m && Number(m[2]) >= Number(m[1])) hd[sp] = [Number(m[1]), Number(m[2])]
     }
     body.hang_days = hd
+    if (body.beef_kill_weekdays) body.small_kill_weekdays = body.beef_kill_weekdays
     const res = await fetch('/api/capacity', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
     const d = await res.json().catch(() => ({}))
     setSaving(false)

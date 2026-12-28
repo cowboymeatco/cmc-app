@@ -109,7 +109,7 @@ export async function DELETE(req: NextRequest) {
       // A slot with a cut sheet on it has work hanging off it; take it off on
       // the schedule, where that link is visible, not from here.
       if (mine && String(mine.linked_cutting_instruction_id ?? '').trim()) {
-        return bad('This buyer already has a cut sheet on the booking. Take them off on the schedule instead.', 409)
+        return bad('This buyer already has a cut sheet on the booking. Take them off on the Harvest Calendar instead.', 409)
       }
       if (mine) {
         const { error } = await supabaseAdmin.from('harvest_appointments')

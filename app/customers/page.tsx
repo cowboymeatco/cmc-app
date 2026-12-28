@@ -203,7 +203,7 @@ function CustomerDetail({
             <p style={{ color: C.lightBrown, fontSize: '0.82rem' }}>Loading…</p>
           ) : animals.length === 0 ? (
             <p style={{ color: C.lightBrown, fontSize: '0.82rem', fontStyle: 'italic' }}>
-              No animals on the schedule yet.{' '}
+              No animals on the Harvest Calendar yet.{' '}
               <Link href="/schedule" style={{ color: C.orange }}>Book one →</Link>
             </p>
           ) : (
@@ -481,7 +481,7 @@ export default function CustomersPage() {
         {customers.length === 0 && !loading && !search && (
           <div style={{ marginTop: '2rem', background: 'rgba(232,136,58,0.06)', border: '1px solid rgba(232,136,58,0.2)', borderRadius: 6, padding: '1.5rem', textAlign: 'center' }}>
             <p style={{ color: C.tan, fontSize: '0.9rem', margin: '0 0 1rem' }}>
-              Customers added here will show up as autocomplete suggestions when you create appointments in the schedule. Build your customer list over time and link cutting instructions to each person.
+              Customers added here will show up as autocomplete suggestions when you create appointments on the Harvest Calendar. Build your customer list over time and link cutting instructions to each person.
             </p>
             <button style={btn(C.orange)} onClick={openNew}>Add Your First Customer</button>
           </div>

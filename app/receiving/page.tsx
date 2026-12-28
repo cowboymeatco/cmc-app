@@ -434,12 +434,12 @@ function AnimalTab() {
                 </div>
               )}
               {/* Whatever was noted when the animal was booked. Labelled
-                  "From the schedule" so it can't be mistaken for the Notes
+                  "From the Harvest Calendar" so it can't be mistaken for the Notes
                   textarea below, which is for what you see at the dock. */}
               {scheduleNote(selected.notes) && (
                 <div style={{ marginTop: '0.7rem', paddingTop: '0.6rem', borderTop: '1px solid rgba(166,120,90,0.25)' }}>
                   <div style={{ color: C.tan, fontSize: '0.68rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: '0.2rem' }}>
-                    📋 From the schedule
+                    📋 From the Harvest Calendar
                   </div>
                   <div style={{ color: C.cream, fontSize: '0.85rem', whiteSpace: 'pre-wrap' }}>
                     {scheduleNote(selected.notes)}

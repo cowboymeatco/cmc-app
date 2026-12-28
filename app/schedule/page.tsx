@@ -1,14 +1,24 @@
 'use client'
-import { useEffect, useState, useRef } from 'react'
+import { useCallback, useEffect, useState, useRef } from 'react'
 import Link from 'next/link'
 import type { HarvestAppointment, AppointmentCustomer, Customer } from '@/lib/types'
-import { isoDate, addDaysISO, dayOfWeekISO } from '@/lib/dates'
+import { isoDate, addDaysISO, mondayOfISO } from '@/lib/dates'
 import { SPECIES_CLR, SPECIES_EMOJI, FRACTION } from '@/lib/cutSchedule'
 import BookedDollars from './BookedDollars'
 import BilledBadge, { useBilling, shopToday } from '@/app/components/BilledBadge'
 import QboPicker from './QboPicker'
 import MoveHeadPanel from './MoveHeadPanel'
-import KillDateLine from './KillDateLine'
+import KillDateLine, { refreshKillDates } from './KillDateLine'
+import MoveUpList from './MoveUpList'
+import { MoveBar, MoveConfirm, apptName, shortDay, type MoveNotice, type PendingMove } from './MoveBooking'
+import { Grip, MoveUpBadge, MOVE_UP_CLR } from './badges'
+import { useBookingDrag, type BookingDrag } from './useBookingDrag'
+import { bookedOn, byBookingOrder, canMove, moveUpList } from '@/lib/harvestCalendar'
+import { HOLIDAYS } from '@/lib/holidays'
+import { KILL_RULE_DEFAULTS, checkDay, fmtUnits, isKillDay, nextOpenDay, roomInHead, unitsOf, type KillCalendar, type KillRules } from '@/lib/killWeek'
+import { moveUpDay, type PaceNumbers } from '@/lib/cutPace'
+import PaceCard from './PaceCard'
+import WeekRoom from './WeekRoom'
 
 const SPECIES  = ['Beef', 'Hog', 'Lamb', 'Goat']
 const PORTIONS = ['Whole', 'Half', 'Quarter']
@@ -88,65 +98,12 @@ function decodeBlock(reason: string): { type: 'full' | 'closed'; note: string } 
   return { type: 'closed', note: reason }
 }
 
-// Find the next weekday that isn't blocked or a federal holiday
-function findNextOpen(blockedSet: Record<string, string>): string {
-  let ds = addDaysISO(isoDate(), 1)
-  for (let i = 0; i < 365; i++) {
-    const dow = dayOfWeekISO(ds)
-    if (dow !== 0 && dow !== 6 && blockedSet[ds] === undefined && !HOLIDAYS[ds]) return ds
-    ds = addDaysISO(ds, 1)
-  }
-  return isoDate()
-}
-
 function abbrevProducer(source: string): string {
   if (!source) return '?'
   const words = source.trim().split(/\s+/)
   if (words.length === 1) return words[0].slice(0, 11)
   if (words[0].length <= 7) return `${words[0]} ${words[1][0]}.`
   return words[0].slice(0, 11)
-}
-
-// ── USDA Federal Holidays ─────────────────────────────────────────────────────
-function nthWd(y: number, m: number, nth: number, dow: number): number {
-  let c = 0
-  for (let d = 1; d <= 31; d++) {
-    const dt = new Date(y, m - 1, d)
-    if (dt.getMonth() !== m - 1) break
-    if (dt.getDay() === dow) { c++; if (c === nth) return d }
-  }
-  return 1
-}
-function lastWd(y: number, m: number, dow: number): number {
-  let last = 1
-  for (let d = 1; d <= 31; d++) {
-    const dt = new Date(y, m - 1, d)
-    if (dt.getMonth() !== m - 1) break
-    if (dt.getDay() === dow) last = d
-  }
-  return last
-}
-function fmtD(y: number, m: number, d: number) {
-  return `${y}-${String(m).padStart(2,'0')}-${String(d).padStart(2,'0')}`
-}
-function buildHolidays(year: number): Record<string, string> {
-  return {
-    [fmtD(year,  1,  1)]:                       "New Year's Day",
-    [fmtD(year,  1,  nthWd(year,1,3,1))]:        "MLK Jr. Day",
-    [fmtD(year,  2,  nthWd(year,2,3,1))]:        "Presidents' Day",
-    [fmtD(year,  5,  lastWd(year,5,1))]:         "Memorial Day",
-    [fmtD(year,  6,  19)]:                       "Juneteenth",
-    [fmtD(year,  7,  4)]:                        "Independence Day",
-    [fmtD(year,  9,  nthWd(year,9,1,1))]:        "Labor Day",
-    [fmtD(year, 10,  nthWd(year,10,2,1))]:       "Indigenous Peoples Day",
-    [fmtD(year, 11, 11)]:                        "Veterans Day",
-    [fmtD(year, 11,  nthWd(year,11,4,4))]:       "Thanksgiving",
-    [fmtD(year, 12, 25)]:                        "Christmas Day",
-  }
-}
-const HOLIDAYS: Record<string, string> = {
-  ...buildHolidays(2024), ...buildHolidays(2025),
-  ...buildHolidays(2026), ...buildHolidays(2027),
 }
 
 // ── Calendar helpers ──────────────────────────────────────────────────────────
@@ -195,7 +152,7 @@ function blankCustomer() {
   return { id: crypto.randomUUID(), customer_name: '', portion: 'Whole', payment_responsibility: 'producer' as const, contact_preference: 'Email', contact_value: '', linked_cutting_instruction_id: '', reminder_last_sent_at: null, reminder_count: 0 }
 }
 function blankAppt(date?: string): Partial<HarvestAppointment> {
-  return { harvest_date: date ?? isoDate(), receive_date: '', species: 'Beef', head_count: 1, source: '', producer_contact: '', notes: '', status: 'Booked', linked_carcass_id: '', customers: [blankCustomer()] }
+  return { harvest_date: date ?? isoDate(), receive_date: '', species: 'Beef', head_count: 1, source: '', producer_contact: '', notes: '', status: 'Booked', linked_carcass_id: '', move_up: false, customers: [blankCustomer()] }
 }
 
 // The receiving default — day before harvest. Some producers bring in the day
@@ -228,16 +185,39 @@ export default function SchedulePage() {
   const [rangeAnchor,  setRangeAnchor]  = useState<string | null>(null)
   const [batchType,    setBatchType]    = useState<'closed' | 'full'>('closed')
   const [batchReason,  setBatchReason]  = useState('')
-  const [capacity,     setCapacity]     = useState<{ days_on_hand: number; max_cooler_days: number; available_eq: number; settings: { hogs_per_beef: number; lambs_per_beef: number } } | null>(null)
+  const [capacity,     setCapacity]     = useState<{ days_on_hand: number; available_eq: number; settings: { max_cooler_days: number } } | null>(null)
+  // The weekly limit, the open days and the cutting pace (/api/schedule/pace).
+  const [rules,        setRules]        = useState<KillRules>(KILL_RULE_DEFAULTS)
+  const [pace,         setPace]         = useState<PaceNumbers | null>(null)
+  const [paceErr,      setPaceErr]      = useState('')
   const [confirmingId, setConfirmingId] = useState<string | null>(null)
   const [decliningId,  setDecliningId]  = useState<string | null>(null)
+  // Drag and drop: the drop waiting for a yes, and the bar with Undo after it.
+  const [pending,      setPending]      = useState<PendingMove | null>(null)
+  const [moving,       setMoving]       = useState(false)
+  const [moveErr,      setMoveErr]      = useState('')
+  const [notice,       setNotice]       = useState<MoveNotice | null>(null)
+  // Counts moves, so the dollars and projected kill dates are read again.
+  const [moveCount,    setMoveCount]    = useState(0)
 
   useEffect(() => {
     fetch('/api/capacity').then(r => r.json()).then(d => setCapacity(d)).catch(() => {})
   }, [])
 
+  async function loadPace() {
+    try {
+      const res = await fetch('/api/schedule/pace')
+      const d   = await res.json()
+      if (!res.ok) throw new Error(d?.error)
+      setRules(d.rules); setPace(d.pace); setPaceErr('')
+    } catch {
+      setPaceErr('Could not read the weekly limit and cutting pace. The calendar is using 15 units a week and Thursdays. Press Refresh to try again.')
+    }
+  }
+
   async function load() {
     setLoading(true)
+    loadPace()
     const [aRes, bRes] = await Promise.all([
       fetch('/api/appointments'),
       fetch('/api/schedule/blocked'),
@@ -270,13 +250,40 @@ export default function SchedulePage() {
       if (filter === 'complete') return a.status === 'Complete'
       return true
     })
-    .sort((a, b) => a.harvest_date.localeCompare(b.harvest_date))
+    .sort((a, b) => a.harvest_date.localeCompare(b.harvest_date) || byBookingOrder(a, b))
 
   const needInstruct = appointments.filter(a => a.status !== 'Complete' && !isRequest(a) && a.customers?.some(c => !c.linked_cutting_instruction_id)).length
   const readyCount   = appointments.filter(a => a.status !== 'Complete' && !isRequest(a) && a.customers?.every(c => !!c.linked_cutting_instruction_id)).length
 
+  // A new booking, or an edit that adds to a week or changes the day, is held
+  // against the weekly limit and the open days. Bookings already made are left
+  // alone. It warns; the desk can still go ahead.
+  function weekWarning(e: Partial<HarvestAppointment>): string {
+    const date = e.harvest_date
+    if (!date || date <= cal.today) return ''
+    const orig  = e.id ? appointments.find(a => a.id === e.id) : undefined
+    const units = unitsOf(e.species, e.head_count, rules)
+    const had   = orig && mondayOfISO(orig.harvest_date) === mondayOfISO(date) ? unitsOf(orig.species, orig.head_count, rules) : 0
+    const day   = checkDay(date, units, cal, e.id)
+    const out: string[] = []
+    if (orig?.harvest_date !== date) {
+      if (day.why === 'holiday')        out.push(`${shortDay(date)} is a USDA holiday: ${HOLIDAYS[date]}.`)
+      if (day.why === 'marked full')    out.push(`${shortDay(date)} is marked Full.`)
+      if (day.why === 'marked closed')  out.push(`${shortDay(date)} is marked Closed.`)
+      if (day.why === 'not a kill day') out.push(`${shortDay(date)} isn't open for kills.`)
+    }
+    if (units > had + 1e-6 && day.booked + units > day.limit + 1e-6) {
+      out.push(`This puts the week of ${shortDay(mondayOfISO(date))} at ${fmtUnits(day.booked + units)} units. The limit is ${fmtUnits(day.limit)}.`)
+    }
+    if (!out.length) return ''
+    const next = nextOpenDay(units, cal, addDaysISO(cal.today, 1), addDaysISO(cal.today, 365), e.id)
+    return `${out.join(' ')} ${next ? `Next open day for it: ${shortDay(next)}.` : 'No open day has room for it in the next year.'}`
+  }
+
   async function save() {
     if (!editing) return
+    const full = weekWarning(editing)
+    if (full && !confirm(`${full}\n\nBook it anyway?`)) return
     const over = overbookedBy(editing)
     if (over > 0) {
       const head = editing.head_count ?? 1
@@ -383,8 +390,77 @@ export default function SchedulePage() {
     apptByDate[a.harvest_date].push(a)
   }
 
+  // Each day in the order the bookings were made: the last ones in are the
+  // first to move back (Charlie, 2026-12-26).
+  for (const list of Object.values(apptByDate)) list.sort(byBookingOrder)
+
   const blockedSet: Record<string, string> = {}
   for (const b of blocked) blockedSet[b.date] = b.reason
+
+  const cal: KillCalendar = { today: isoDate(), rules, bookings: appointments, marks: blockedSet }
+  const moveUps = moveUpList(appointments, cal.today)
+  const moveUpFits = Object.fromEntries(moveUps.map(a => [a.id, moveUpDay(a, cal)]))
+
+  async function raiseLimit(n: number): Promise<string> {
+    try {
+      const res = await fetch('/api/capacity', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ weekly_unit_limit: n }) })
+      if (!res.ok) return `That did not save (HTTP ${res.status}).`
+      await loadPace()
+      return ''
+    } catch { return 'No connection, so the limit is unchanged.' }
+  }
+
+  const stepMonth = useCallback((dir: number) => {
+    const d = new Date(calYear, calMonth + dir, 1)
+    setCalYear(d.getFullYear()); setCalMonth(d.getMonth())
+  }, [calYear, calMonth])
+
+  const drag = useBookingDrag({
+    onStepMonth: stepMonth,
+    onDrop: (appt, to) => {
+      if (to < isoDate()) { setNotice({ bad: true, text: `${shortDay(to)} has already passed. ${apptName(appt)} stays on ${shortDay(appt.harvest_date)}.` }); return }
+      setMoveErr(''); setPending({ appt, to })
+    },
+  })
+
+  // Returns the saved booking, or the reason it could not be moved.
+  async function postMove(id: string, from: string, to: string, moveUp?: boolean): Promise<HarvestAppointment | string> {
+    try {
+      const res  = await fetch('/api/appointments/move', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id, from_date: from, to_date: to, ...(moveUp === undefined ? {} : { move_up: moveUp }) }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) return data?.error ?? `The move did not save (HTTP ${res.status}).`
+      setAppointments(prev => prev.map(a => a.id === id ? data as HarvestAppointment : a))
+      refreshKillDates(); setMoveCount(n => n + 1)
+      return data as HarvestAppointment
+    } catch {
+      return 'No connection, so nothing was moved. Try again.'
+    }
+  }
+
+  async function confirmMove(moveUp?: boolean) {
+    if (!pending) return
+    const { appt, to } = pending
+    const from = appt.harvest_date
+    setMoving(true); setMoveErr('')
+    const saved = await postMove(appt.id, from, to, moveUp)
+    setMoving(false)
+    if (typeof saved === 'string') { setMoveErr(saved); return }
+    setPending(null)
+    setNotice({
+      text: `Moved ${apptName(appt)} from ${shortDay(from)} to ${shortDay(to)}.`,
+      undo: async () => {
+        setMoving(true)
+        const back = await postMove(appt.id, to, from, moveUp === undefined ? undefined : !!appt.move_up)
+        setMoving(false)
+        setNotice(typeof back === 'string'
+          ? { bad: true, text: `Could not undo. ${back}` }
+          : { text: `${apptName(appt)} is back on ${shortDay(from)}.` })
+      },
+    })
+  }
 
   const dayAppts   = selectedDay ? (apptByDate[selectedDay] ?? []) : []
   const dayBlocked = selectedDay ? blockedSet[selectedDay] : undefined
@@ -393,7 +469,7 @@ export default function SchedulePage() {
     <div style={{ minHeight: '100vh', background: 'var(--dark-brown)', paddingBottom: '4rem' }}>
 
       <header style={{ background: 'var(--dark)', borderBottom: '1px solid rgba(166,120,90,0.3)', padding: '0 1.5rem', height: '64px', display: 'flex', alignItems: 'center', gap: '1rem' }}>
-        <h1 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700, color: 'var(--cream)', textTransform: 'uppercase', letterSpacing: '0.08em' }}>📅 Harvest Schedule</h1>
+        <h1 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700, color: 'var(--cream)', textTransform: 'uppercase', letterSpacing: '0.08em' }}>📅 Harvest Calendar</h1>
         <div style={{ marginLeft: 'auto', display: 'flex', gap: '1.5rem', fontSize: '0.8rem' }}>
           {needInstruct > 0 && <span style={{ color: '#f0c040' }}>⚠ {needInstruct} need instructions</span>}
           {readyCount   > 0 && <span style={{ color: '#6dbf6d' }}>✅ {readyCount} ready</span>}
@@ -420,16 +496,23 @@ export default function SchedulePage() {
           <span style={{ width: 10, height: 10, borderRadius: '2px', background: 'rgba(217,119,6,0.35)', border: '1px solid rgba(217,119,6,0.6)', display: 'inline-block' }} />
           Full
         </span>
+        <span style={{ fontSize: '0.75rem', color: '#6dbf6d' }}>
+          <b>9 of {fmtUnits(rules.weekly_unit_limit)}</b> <span style={{ color: '#9CA3AF' }}>units booked that week (1 beef = {fmtUnits(rules.hogs_per_beef)} hogs = {fmtUnits(rules.lambs_per_beef)} lambs)</span>
+        </span>
       </div>
 
       <div style={{ maxWidth: '1300px', margin: '0 auto', padding: '1.25rem 1.5rem' }}>
 
         {/* Dollars booked per harvest week vs what a week needs */}
-        <BookedDollars />
+        <BookedDollars key={moveCount} />
+
+        {/* Ahead or behind, and who to move */}
+        {!loading && pace && <PaceCard all={appointments} cal={cal} pace={pace} drag={drag} onOpenDay={d => { setView('calendar'); jumpTo(d) }} onLimit={raiseLimit} />}
+        {paceErr && <p role="alert" style={{ color: '#F59E0B', fontSize: '0.82rem', margin: '0 0 1rem' }}>{paceErr}</p>}
 
         {/* Capacity mini-banner */}
         {capacity && (() => {
-          const ratio = capacity.days_on_hand / capacity.max_cooler_days
+          const ratio = capacity.days_on_hand / capacity.settings.max_cooler_days
           const clr   = ratio >= 1 ? '#EF4444' : ratio >= 0.75 ? '#F59E0B' : '#4CAF50'
           const pct   = Math.min(100, ratio * 100)
           const avail = capacity.available_eq
@@ -442,15 +525,9 @@ export default function SchedulePage() {
                   <div style={{ height: '100%', width: `${pct}%`, background: clr, borderRadius: 99, transition: 'width 0.4s' }} />
                 </div>
                 <span style={{ fontSize: '0.85rem', fontWeight: 700, color: clr, flexShrink: 0 }}>
-                  {capacity.days_on_hand.toFixed(1)} / {capacity.max_cooler_days} days
+                  {capacity.days_on_hand.toFixed(1)} / {capacity.settings.max_cooler_days} days
                 </span>
-                {avail > 0 ? (
-                  <span style={{ fontSize: '0.78rem', color: 'rgba(166,120,90,0.6)', marginLeft: '0.25rem' }}>
-                    · Can book: {Math.floor(avail)} more Beef · {Math.floor(avail * capacity.settings.hogs_per_beef)} Hog · {Math.floor(avail * capacity.settings.lambs_per_beef)} Lamb
-                  </span>
-                ) : (
-                  <span style={{ fontSize: '0.78rem', color: '#EF4444', marginLeft: '0.25rem', fontWeight: 600 }}>⚠ At capacity — process before booking more</span>
-                )}
+                {avail <= 0 && <span style={{ fontSize: '0.78rem', color: '#EF4444', marginLeft: '0.25rem', fontWeight: 600 }}>⚠ At capacity</span>}
                 <span style={{ marginLeft: 'auto', fontSize: '0.72rem', color: 'rgba(166,120,90,0.45)', flexShrink: 0 }}>View details →</span>
               </div>
             </Link>
@@ -469,7 +546,7 @@ export default function SchedulePage() {
                 {pendingRequests.length}
               </span>
               <span style={{ marginLeft: 'auto', fontSize: '0.72rem', color: 'rgba(166,120,90,0.6)' }}>
-                Confirm to add to schedule · Decline to remove
+                Confirm to add to the calendar · Decline to remove
               </span>
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 0 }}>
@@ -506,6 +583,7 @@ export default function SchedulePage() {
                             PORTAL
                           </span>
                         )}
+                        {req.move_up && <MoveUpBadge />}
                       </div>
                       <div style={{ fontSize: '0.78rem', color: 'rgba(166,120,90,0.7)', marginTop: '0.15rem', display: 'flex', gap: '1rem', flexWrap: 'wrap' }}>
                         {phone && <span>📞 {phone}</span>}
@@ -569,12 +647,10 @@ export default function SchedulePage() {
 
           {view === 'calendar' && (
             <button onClick={() => {
-              const ds = findNextOpen(blockedSet)
-              const dt = new Date(ds + 'T12:00:00')
-              setCalYear(dt.getFullYear())
-              setCalMonth(dt.getMonth())
-              setSelectedDay(ds)
-            }} style={{ ...btnStyle('rgba(76,175,80,0.15)', '#4CAF50'), border: '1px solid rgba(76,175,80,0.3)' }}>
+              const ds = nextOpenDay(1, cal, addDaysISO(cal.today, 1), addDaysISO(cal.today, 365))
+              if (ds) jumpTo(ds)
+              else setNotice({ bad: true, text: 'No open kill day has room for a beef in the next year.' })
+            }} title="First open kill day with room for a beef" style={{ ...btnStyle('rgba(76,175,80,0.15)', '#4CAF50'), border: '1px solid rgba(76,175,80,0.3)' }}>
               → Next Open
             </button>
           )}
@@ -654,8 +730,8 @@ export default function SchedulePage() {
             year={calYear} month={calMonth}
             apptByDate={apptByDate} blockedSet={blockedSet}
             selectedDay={selectedDay} multiSel={multiSel}
-            onPrev={() => { if (calMonth===0){setCalYear(y=>y-1);setCalMonth(11)}else setCalMonth(m=>m-1) }}
-            onNext={() => { if (calMonth===11){setCalYear(y=>y+1);setCalMonth(0)}else setCalMonth(m=>m+1) }}
+            onPrev={() => stepMonth(-1)}
+            onNext={() => stepMonth(1)}
             onToday={() => { setCalYear(new Date().getFullYear()); setCalMonth(new Date().getMonth()) }}
             onSelectDay={handleDayClick}
             onNewOnDay={d => openNew(d)}
@@ -663,6 +739,9 @@ export default function SchedulePage() {
             dayBlocked={dayBlocked}
             onEdit={openEdit} onDelete={deleteAppt}
             onBlock={blockDate} onUnblock={unblockDate}
+            drag={drag} moveCount={moveCount}
+            moveUps={moveUps} moveUpFits={moveUpFits} onJumpTo={jumpTo}
+            cal={cal} cutDays={pace?.cut_weekdays.length ?? 3} onOpenDays={load}
           />
         ) : (
           <ListView filtered={filtered} onEdit={openEdit} onDelete={deleteAppt} onNew={() => openNew()} />
@@ -671,13 +750,35 @@ export default function SchedulePage() {
 
       {showForm && editing && (
         <Modal
-          editing={editing} saving={saving}
+          editing={editing} saving={saving} weekWarning={weekWarning(editing)}
           onChange={setEditing}
           onSave={save}
           onClose={() => { setShowForm(false); setEditing(null) }}
           onMoved={summary => { setShowForm(false); setEditing(null); load(); alert(summary) }}
         />
       )}
+
+      {/* The booking in hand, following the mouse or finger */}
+      {drag.dragging && (
+        <div ref={drag.ghostRef} style={{
+          position: 'fixed', left: 0, top: 0, zIndex: 80, pointerEvents: 'none', transform: 'translate(-9999px, 0)',
+          background: '#2A1408', borderLeft: `4px solid ${speciesColor(drag.dragging.species)}`, borderRadius: 4,
+          padding: '0.4rem 0.7rem', color: 'var(--cream)', fontSize: '0.82rem', fontWeight: 600, whiteSpace: 'nowrap', boxShadow: '0 6px 20px rgba(0,0,0,0.55)',
+        }}>
+          {apptName(drag.dragging)} · {drag.dragging.head_count} {drag.dragging.species}
+          {drag.over && drag.over !== drag.dragging.harvest_date && <span style={{ color: 'var(--tan)' }}> → {shortDay(drag.over)}</span>}
+        </div>
+      )}
+      {pending && (
+        <MoveConfirm
+          move={pending} all={appointments} cal={cal}
+          block={blockedSet[pending.to] !== undefined ? decodeBlock(blockedSet[pending.to]) : null}
+          holiday={HOLIDAYS[pending.to]}
+          busy={moving} error={moveErr}
+          onCancel={() => setPending(null)} onConfirm={confirmMove}
+        />
+      )}
+      {notice && !pending && <MoveBar notice={notice} busy={moving} onClose={() => setNotice(null)} />}
     </div>
   )
 }
@@ -688,6 +789,7 @@ function CalendarView({
   year, month, apptByDate, blockedSet, selectedDay, multiSel,
   onPrev, onNext, onToday, onSelectDay, onNewOnDay,
   dayAppts, dayBlocked, onEdit, onDelete, onBlock, onUnblock,
+  drag, moveCount, moveUps, moveUpFits, onJumpTo, cal, cutDays, onOpenDays,
 }: {
   year: number; month: number
   apptByDate:  Record<string, HarvestAppointment[]>
@@ -703,6 +805,17 @@ function CalendarView({
   onDelete:    (id: string) => void
   onBlock:     (date: string, reason: string) => void
   onUnblock:   (date: string) => void
+  drag:        BookingDrag
+  /** Goes up each time a booking moves. */
+  moveCount:   number
+  moveUps:     HarvestAppointment[]
+  moveUpFits:  Record<string, string | null>
+  onJumpTo:    (date: string) => void
+  /** The weekly limit, open days, marks and every booking (not just search hits). */
+  cal:         KillCalendar
+  cutDays:     number
+  /** An extra kill day was opened or closed. */
+  onOpenDays:  () => void
 }) {
   // Billed or not, for bookings on or before today (later ones can't be billed yet).
   const billing = useBilling(dayAppts.filter(a => a.harvest_date <= shopToday()).map(a => a.id))
@@ -731,11 +844,11 @@ function CalendarView({
     <div style={{ display: 'flex', gap: '1.25rem', alignItems: 'flex-start', flexWrap: 'wrap' }}>
 
       {/* Calendar grid */}
-      <div style={{ flex: '1 1 600px', background: 'var(--dark)', border: '1px solid rgba(166,120,90,0.2)', borderRadius: '4px', overflow: 'hidden' }}>
+      <div style={{ flex: '1 1 520px', minWidth: 0, background: 'var(--dark)', border: '1px solid rgba(166,120,90,0.2)', borderRadius: '4px', overflow: 'hidden' }}>
 
         {/* Month nav */}
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0.9rem 1.25rem', borderBottom: '1px solid rgba(166,120,90,0.15)' }}>
-          <button onClick={onPrev} style={navBtn()}>‹</button>
+          <button data-cal-step="-1" onClick={onPrev} aria-label="Previous month" style={navBtn()}>‹</button>
           <div style={{ textAlign: 'center' }}>
             <div style={{ fontFamily: 'Georgia, serif', fontSize: '1.15rem', fontWeight: 700, color: 'var(--cream)', textTransform: 'uppercase', letterSpacing: '0.08em' }}>
               {MONTH_NAMES[month]} {year}
@@ -753,7 +866,7 @@ function CalendarView({
           </div>
           <div style={{ display: 'flex', gap: '0.5rem' }}>
             <button onClick={onToday} style={{ ...navBtn(), fontSize: '0.7rem', padding: '0.3rem 0.7rem' }}>Today</button>
-            <button onClick={onNext} style={navBtn()}>›</button>
+            <button data-cal-step="1" onClick={onNext} aria-label="Next month" style={navBtn()}>›</button>
           </div>
         </div>
 
@@ -774,35 +887,44 @@ function CalendarView({
             const isToday    = ds === today
             const isSel      = ds === selectedDay
             const isMulti    = multiSel.has(ds)
+            const isDrop     = drag.over === ds && drag.dragging?.harvest_date !== ds
             const isHoliday  = !!HOLIDAYS[ds]
             const isBlocked  = blockedSet[ds] !== undefined
             const blockInfo  = isBlocked ? decodeBlock(blockedSet[ds]) : null
             const isFull     = blockInfo?.type === 'full'
             const isClosed   = isBlocked && !isFull
+            // Days still to come: open for kills or not, and the week's count.
+            const ahead      = ds > today
+            const killDay    = ahead && isKillDay(ds, cal.rules) && !isHoliday && !isClosed
+            const week       = killDay ? checkDay(ds, 0, cal) : null
+            const noRoom     = !!week && !roomInHead(week.room, cal.rules)
+            const notOpen    = ahead && !isKillDay(ds, cal.rules) && !isBlocked && !isHoliday
 
             // Species counts for this day
             const dayCounts: Record<string, number> = {}
             for (const a of appts) dayCounts[a.species] = (dayCounts[a.species] ?? 0) + (a.head_count ?? 1)
 
             const baseBg = isSel ? 'rgba(117,71,27,0.4)' : isToday ? 'rgba(117,71,27,0.18)' : 'transparent'
-            const cellBg = isFull
+            const cellBg = isFull || noRoom
               ? `linear-gradient(rgba(217,119,6,0.18),rgba(217,119,6,0.18)),${baseBg}`
               : isClosed
               ? `repeating-linear-gradient(45deg,rgba(80,80,80,0.25) 0px,rgba(80,80,80,0.25) 3px,${baseBg} 3px,${baseBg} 9px)`
               : isHoliday
               ? `linear-gradient(rgba(200,50,50,0.08),rgba(200,50,50,0.08)),${baseBg}`
+              : notOpen && !isSel
+              ? 'rgba(0,0,0,0.18)'
               : baseBg
 
             return (
-              <div key={ds}
+              <div key={ds} data-day={ds}
                 onMouseDown={e => { if (e.shiftKey) e.preventDefault() }}
                 onClick={e => onSelectDay(ds, { toggle: e.ctrlKey || e.metaKey, range: e.shiftKey })} style={{
                 minHeight: '95px', padding: '0.35rem 0.4rem',
                 borderRight: '1px solid rgba(166,120,90,0.08)',
                 borderBottom: '1px solid rgba(166,120,90,0.08)',
                 cursor: 'pointer', position: 'relative', transition: 'background 0.15s',
-                background: cellBg,
-                boxShadow: isMulti ? 'inset 0 0 0 2px #4CAF50' : undefined,
+                background: isDrop ? 'rgba(201,168,130,0.28)' : cellBg,
+                boxShadow: isDrop ? `inset 0 0 0 2px ${ds < today ? '#EF4444' : isBlocked || isHoliday || notOpen || noRoom ? '#F59E0B' : 'var(--cream)'}` : isMulti ? 'inset 0 0 0 2px #4CAF50' : undefined,
                 userSelect: isMulti ? 'none' : undefined,
               }}>
                 {/* Date number */}
@@ -820,7 +942,7 @@ function CalendarView({
                 </div>
 
                 {/* Blocked label */}
-                {isFull && (
+                {(isFull || noRoom) && (
                   <div style={{ fontSize: '0.58rem', color: '#D97706', textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: '0.2rem', fontWeight: 700 }}>
                     Full
                   </div>
@@ -828,6 +950,13 @@ function CalendarView({
                 {isClosed && (
                   <div style={{ fontSize: '0.58rem', color: '#9CA3AF', textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: '0.2rem' }}>
                     Closed
+                  </div>
+                )}
+
+                {week && (
+                  <div title="Animal units booked this week, and the week's limit" style={{ fontSize: '0.62rem', fontWeight: 700, marginBottom: '0.2rem', color: noRoom ? '#D97706' : '#6dbf6d' }}>
+                    {fmtUnits(week.booked)} of {fmtUnits(week.limit)}
+                    {cal.rules.open_kill_days[ds] !== undefined && ' · opened'}
                   </div>
                 )}
 
@@ -843,8 +972,11 @@ function CalendarView({
                 )}
 
                 {/* Appointment pills — producer name colored by species */}
-                {appts.slice(0, 3).map(a => (
-                  <div key={a.id} style={{
+                {appts.slice(0, 3).map(a => {
+                  const src = canMove(a) ? drag.source(a) : null
+                  return (
+                  <div key={a.id} {...src} style={{
+                    ...src?.style, opacity: drag.dragging?.id === a.id ? 0.45 : 1,
                     fontSize: '0.67rem',
                     background: `${speciesColor(a.species)}22`,
                     borderLeft: `2px solid ${speciesColor(a.species)}`,
@@ -853,14 +985,16 @@ function CalendarView({
                     whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
                   }}>
                     {a.kill_only && <span title="Kill only — not processed here" style={{ color: KILL_ONLY_CLR, fontWeight: 700 }}>🔪 </span>}
+                    {a.move_up && <span title="Asked to move up if possible" style={{ color: MOVE_UP_CLR }}>⏫ </span>}
                     {abbrevProducer(a.source || a.customers?.[0]?.customer_name || '')}
                     {a.head_count > 1 ? ` ×${a.head_count}` : ''}
                   </div>
-                ))}
+                  )
+                })}
                 {appts.length > 3 && <div style={{ fontSize: '0.62rem', color: 'var(--tan)' }}>+{appts.length - 3} more</div>}
 
                 {/* Quick-add */}
-                {appts.length === 0 && !isBlocked && (
+                {appts.length === 0 && !isBlocked && !notOpen && (
                   <button onClick={e => { e.stopPropagation(); onNewOnDay(ds) }} title="Add appointment"
                     style={{ position: 'absolute', bottom: '4px', right: '4px', background: 'transparent', border: 'none', color: 'rgba(166,120,90,0.35)', fontSize: '1rem', cursor: 'pointer', lineHeight: 1, padding: '2px' }}>
                     +
@@ -872,8 +1006,9 @@ function CalendarView({
         </div>
       </div>
 
+      <div style={{ flex: '0 0 300px', maxWidth: '100%', display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
       {/* Day detail panel */}
-      <div style={{ flex: '0 0 300px', background: 'var(--dark)', border: '1px solid rgba(166,120,90,0.2)', borderRadius: '4px', overflow: 'hidden' }}>
+      <div style={{ background: 'var(--dark)', border: '1px solid rgba(166,120,90,0.2)', borderRadius: '4px', overflow: 'hidden' }}>
         {selectedDay ? (
           <>
             {/* Panel header */}
@@ -905,6 +1040,8 @@ function CalendarView({
                   })}
                 </div>
               )}
+
+              <WeekRoom key={selectedDay} date={selectedDay} cal={cal} cutDays={cutDays} onChanged={onOpenDays} />
 
               {/* Block / Unblock */}
               {dayBlocked !== undefined ? (() => {
@@ -955,13 +1092,19 @@ function CalendarView({
               <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--tan)', fontSize: '0.85rem' }}>No appointments this day</div>
             ) : (
               <div style={{ padding: '0.75rem', maxHeight: '60vh', overflowY: 'auto' }}>
+                {dayAppts.length > 1 && (
+                  <div style={{ fontSize: '0.72rem', color: 'var(--light-brown)', marginBottom: '0.5rem' }}>First booked at the top. Move the bottom ones back first.</div>
+                )}
                 {dayAppts.map(a => (
-                  <div key={a.id} style={{ background: `${speciesColor(a.species)}11`, border: `1px solid ${speciesColor(a.species)}44`, borderRadius: '4px', padding: '0.75rem', marginBottom: '0.5rem' }}>
+                  <div key={a.id} style={{ display: 'flex', background: `${speciesColor(a.species)}11`, border: `1px solid ${speciesColor(a.species)}44`, borderRadius: '4px', marginBottom: '0.5rem', overflow: 'hidden', opacity: drag.dragging?.id === a.id ? 0.45 : 1 }}>
+                  {canMove(a) && <Grip source={drag.source(a, { grip: true })} label={apptName(a)} />}
+                  <div style={{ flex: 1, minWidth: 0, padding: '0.75rem' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '0.3rem' }}>
                       <div>
                         <span style={{ fontWeight: 700, color: speciesColor(a.species), fontSize: '0.88rem' }}>{a.species}</span>
                         <span style={{ color: 'var(--cream)', fontSize: '0.88rem' }}> · {a.head_count} head</span>
                         {a.kill_only && <KillOnlyBadge />}
+                        {a.move_up && <MoveUpBadge />}
                         <BilledBadge b={billing[a.id]} />
                       </div>
                       <div style={{ display: 'flex', gap: '0.35rem' }}>
@@ -982,7 +1125,9 @@ function CalendarView({
                       </span>
                       {a.booking_no && <span title="Booking number. Type it on the QuickBooks invoice to tie the two together." style={{ fontSize: '0.68rem', color: 'var(--tan)', marginLeft: '0.5rem' }}>{a.booking_no}</span>}
                     </div>
-                    <KillDateLine appointmentId={a.id} />
+                    {a.created_at && <div style={{ fontSize: '0.72rem', color: 'var(--off-white)', marginTop: '0.35rem' }}>Booked on {new Date(bookedOn(a) + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}</div>}
+                    <KillDateLine appointmentId={a.id} version={moveCount} />
+                  </div>
                   </div>
                 ))}
               </div>
@@ -993,10 +1138,13 @@ function CalendarView({
             <div style={{ fontSize: '2rem', marginBottom: '0.75rem' }}>📅</div>
             Click a day to see appointments
             <div style={{ fontSize: '0.72rem', color: 'var(--light-brown)', marginTop: '0.9rem', lineHeight: 1.5 }}>
-              Tip: <b>Ctrl/⌘-click</b> to pick multiple days,<br/><b>Shift-click</b> for a range — then batch-close them.
+              Tip: <b>Ctrl/⌘-click</b> to pick multiple days,<br/><b>Shift-click</b> for a range — then batch-close them.<br/>
+              <b>Drag</b> a booking to another day to move it.
             </div>
           </div>
         )}
+      </div>
+      <MoveUpList list={moveUps} fits={moveUpFits} drag={drag} onOpenDay={onJumpTo} />
       </div>
     </div>
   )
@@ -1033,10 +1181,12 @@ function ListView({ filtered, onEdit, onDelete, onNew }: {
             const someNeed = a.customers?.some(c => !c.linked_cutting_instruction_id)
             return (
               <tr key={a.id} style={{ borderTop: i>0 ? '1px solid rgba(166,120,90,0.1)' : undefined, background: STATUS_COLORS[a.status] ?? 'transparent' }}>
-                <td style={td()}>{new Date(a.harvest_date+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'})}</td>
+                <td style={td()}>{new Date(a.harvest_date+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'})}
+                  {a.created_at && <div style={{ fontSize: '0.72rem', color: 'var(--tan)', marginTop: '0.15rem' }}>booked {new Date(bookedOn(a)+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'})}</div>}
+                </td>
                 <td style={td()}><span style={{ color: speciesColor(a.species), fontWeight: 700 }}>{SPECIES_EMOJI[a.species] ?? ''} {a.species}</span></td>
                 <td style={td()}>{a.head_count}</td>
-                <td style={td()}>{a.source || '—'}{a.kill_only && <KillOnlyBadge />}</td>
+                <td style={td()}>{a.source || '—'}{a.kill_only && <KillOnlyBadge />}{a.move_up && <MoveUpBadge />}</td>
                 <td style={td()}>{a.customers?.map(c=>`${c.customer_name}${c.portion!=='Whole'?` (${c.portion})`:''}`).join(', ') || '—'}</td>
                 <td style={td()}><span style={{ padding:'0.2rem 0.55rem', borderRadius:'3px', fontSize:'0.73rem', background:'rgba(0,0,0,0.3)', color:'var(--cream)' }}>{STATUS_LABELS[a.status]??a.status}</span><BilledBadge b={billing[a.id]} /></td>
                 <td style={td()}>{allReady ? <span style={{ color:'#6dbf6d' }}>✅ Ready</span> : someNeed ? <span style={{ color:'#f0c040' }}>⚠ Needed</span> : '—'}</td>
@@ -1056,9 +1206,11 @@ function ListView({ filtered, onEdit, onDelete, onNew }: {
 
 // ── Edit Modal ────────────────────────────────────────────────────────────────
 
-function Modal({ editing, saving, onChange, onSave, onClose, onMoved }: {
+function Modal({ editing, saving, weekWarning, onChange, onSave, onClose, onMoved }: {
   editing:  Partial<HarvestAppointment>
   saving:   boolean
+  /** Over the weekly limit or not an open day; blank when it fits. */
+  weekWarning: string
   // Dispatch (not a plain setter) so async who-pays predictions can merge via
   // functional updates without clobbering fields typed in the meantime.
   onChange: React.Dispatch<React.SetStateAction<Partial<HarvestAppointment> | null>>
@@ -1121,6 +1273,14 @@ function Modal({ editing, saving, onChange, onSave, onClose, onMoved }: {
               {editing.kill_only ? '🔪 Kill only — not processed here' : 'Slaughter only, no processing'}
             </label>
           </Field>
+          {/* Charlie, 2026-12-26: "when we are booking I think we should add a
+              move forward if possible option? We get asked this so much." */}
+          <Field label="Earlier Day">
+            <label style={{ display:'flex', alignItems:'center', gap:'0.5rem', cursor:'pointer', color: editing.move_up ? MOVE_UP_CLR : 'var(--cream)', fontSize:'0.88rem', minHeight: 36 }}>
+              <input type="checkbox" checked={!!editing.move_up} onChange={e=>onChange({...editing,move_up:e.target.checked})} style={{ width: 16, height: 16, accentColor: MOVE_UP_CLR }} />
+              Move up if possible
+            </label>
+          </Field>
           {/* Charlie, 2026-11-11: flagged at booking, billed as flat fees from
               the price list (Outdoor Kill Fee, Rush Order Fee). */}
           <Field label="Extra Fees">
@@ -1136,6 +1296,12 @@ function Modal({ editing, saving, onChange, onSave, onClose, onMoved }: {
             </div>
           </Field>
         </div>
+
+        {weekWarning && (
+          <div style={{ margin:'0 0 1rem', padding:'0.6rem 0.85rem', background:'rgba(245,158,11,0.12)', border:'1px solid rgba(245,158,11,0.45)', borderRadius:'4px', color:'#F59E0B', fontSize:'0.83rem', lineHeight:1.4 }}>
+            ⚠️ {weekWarning} Saving will ask you to confirm.
+          </div>
+        )}
 
         <Field label="Source / Ranch / Producer">
           <SourceInput value={editing.source??''} onChange={v=>onChange({...editing,source:v})} />

@@ -74,6 +74,9 @@ export interface HarvestAppointment {
   outdoor_kill?: boolean
   /** Rush order — bills the Rush Order Fee. Set at booking. */
   rush?: boolean
+  /** Wants an earlier kill day if one opens. Set at booking (desk or portal);
+   *  puts the booking on the Harvest Calendar's Move up list. */
+  move_up?: boolean
   /** Breed / weight / description the producer typed in the portal's schedule form. */
   animal_description?: string | null
   /** True when the producer booked it themselves in the portal. */
