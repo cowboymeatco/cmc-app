@@ -214,8 +214,15 @@ function stillToPack(card: ExpectedCard | null, scans: ScanLine[]) {
 }
 
 /** The still-owed rows as the pack-out prompt lists them. */
-function missingLabels(rows: ReturnType<typeof stillToPack>): string[] {
-  return rows.map(({ line, of, done }) => of > 1 ? `${line.label} (${done}/${of})` : line.label)
+function missingLabels(rows: ReturnType<typeof stillToPack>, fromStatus?: string): string[] {
+  // Out of Burger the trim has just been ground, and the grind lines are the
+  // ones least likely to tick off — ground beef goes into the box on whatever
+  // burger PLU the grinder ran, linked to the card or not. Asking the packer to
+  // explain them was the prompt nobody could get past (AE, 2026-12-18).
+  // Organs, sausage and cuts are still checked.
+  return rows
+    .filter(({ line }) => !(fromStatus === 'burger' && line.isGrind))
+    .map(({ line, of, done }) => of > 1 ? `${line.label} (${done}/${of})` : line.label)
 }
 
 // Quarter-aware yield: response from /api/processing/yield when this session
@@ -1599,26 +1606,37 @@ export default function ScannerPage() {
   // session notes so the office sees it before the customer is called. Lines
   // whose PLU nobody has linked can show here even though they were packed —
   // the reason box is where the packer says so.
+  //
+  // The typed prompt was a wall: a list, a blank box, and no way through but
+  // to invent a sentence (AE, 2026-12-18: "I am not sure what this means").
+  // It is a window with three plain answers now. "It's all packed" is the
+  // common one — the meat is in the box on a PLU nobody linked to the card —
+  // and it is still written on the session, so the office can see who said so.
   const FINISHED: SessionStatus[] = ['ready_to_invoice', 'complete']
-  async function confirmPackOut(missing: string[], prevNotes: string): Promise<string | false> {
+  const [packOutAsk, setPackOutAsk] = useState<{
+    name: string; missing: string[]; resolve: (answer: { reason: string } | null) => void
+  } | null>(null)
+  const [packOutReason, setPackOutReason] = useState('')
+  const [packOutTyping, setPackOutTyping] = useState(false)
+  async function confirmPackOut(missing: string[], prevNotes: string, name: string): Promise<string | false> {
     if (missing.length === 0) return prevNotes
-    const shown = missing.slice(0, 15).join('\n  • ')
-    const more  = missing.length > 15 ? `\n  …and ${missing.length - 15} more` : ''
-    const why = window.prompt(
-      `The cutting sheet still shows ${missing.length} line${missing.length === 1 ? '' : 's'} not packed:\n  • ${shown}${more}\n\n` +
-      `To complete anyway, type why (e.g. "customer declined", "packed – PLU not linked"). Cancel to keep packing.`)
-    if (why === null || !why.trim()) return false
+    setPackOutReason('')
+    setPackOutTyping(false)
+    const answer = await new Promise<{ reason: string } | null>(resolve => setPackOutAsk({ name, missing, resolve }))
+    setPackOutAsk(null)
+    scanRef.current?.focus()
+    if (!answer) return false
     const stamp = new Date().toLocaleString('en-US', { timeZone: 'America/Denver', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' })
-    const note  = `[${stamp}] Completed with ${missing.length} unpacked: ${missing.join(', ')}. Reason: ${why.trim()}`
+    const note  = `[${stamp}] Completed with ${missing.length} unpacked: ${missing.join(', ')}. Reason: ${answer.reason}`
     return prevNotes?.trim() ? `${prevNotes.trim()}\n${note}` : note
   }
 
   async function updateSessionStatus(status: SessionStatus) {
     let notes: string | undefined
     if (FINISHED.includes(status) && !FINISHED.includes(currentStatus)) {
-      const missing = missingLabels(remainingLines)
+      const missing = missingLabels(remainingLines, currentStatus)
       const prev = sessions.find(x => x.customer_name === customer && x.session_date === date)?.notes ?? ''
-      const ok = await confirmPackOut(missing, prev)
+      const ok = await confirmPackOut(missing, prev, customer)
       if (ok === false) return
       if (missing.length) notes = ok
     }
@@ -1687,8 +1705,8 @@ export default function ScannerPage() {
       window.alert(`Couldn't read what has been packed for ${s.customer_name}. Check the connection and press ✓ Complete again.`)
       return
     }
-    const missing = missingLabels(stillToPack(card, scans))
-    const ok = await confirmPackOut(missing, s.notes ?? '')
+    const missing = missingLabels(stillToPack(card, scans), s.status)
+    const ok = await confirmPackOut(missing, s.notes ?? '', s.customer_name)
     if (ok === false) return
     const notes = missing.length ? ok : undefined
     const res = await fetch('/api/processing/sessions', {
@@ -5095,6 +5113,72 @@ export default function ScannerPage() {
                 ✓ Record
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── Pack-out check: the sheet still shows lines unpacked ── */}
+      {packOutAsk && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.8)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 210, padding: '1rem' }}>
+          <div style={{ background: C.darkBrown, border: `2px solid ${C.yellow}`, borderRadius: 8, padding: '1.6rem', width: '100%', maxWidth: 460, maxHeight: '90vh', overflowY: 'auto' }}>
+            <div style={{ color: C.yellow, fontFamily: 'Georgia, serif', fontSize: '1rem', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: '0.5rem' }}>
+              Before {packOutAsk.name} is complete
+            </div>
+            <div style={{ color: C.lightBrown, fontSize: '0.88rem', lineHeight: 1.5, marginBottom: '0.6rem' }}>
+              The cutting sheet still shows {packOutAsk.missing.length === 1 ? 'this' : `these ${packOutAsk.missing.length}`} as not packed:
+            </div>
+            <ul style={{ color: C.cream, fontSize: '0.92rem', fontWeight: 600, margin: '0 0 1.2rem', paddingLeft: '1.2rem', lineHeight: 1.6 }}>
+              {packOutAsk.missing.slice(0, 20).map((m, i) => <li key={i}>{m}</li>)}
+              {packOutAsk.missing.length > 20 && <li style={{ color: C.lightBrown }}>…and {packOutAsk.missing.length - 20} more</li>}
+            </ul>
+            {!packOutTyping ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
+                <button
+                  onClick={() => packOutAsk.resolve({ reason: 'packer confirmed all packed' })}
+                  style={{ background: C.green, color: '#fff', border: 'none', borderRadius: 4, padding: '0.9rem', fontSize: '0.95rem', fontWeight: 700, cursor: 'pointer' }}
+                >
+                  ✓ It&apos;s all packed
+                </button>
+                <button
+                  onClick={() => setPackOutTyping(true)}
+                  style={{ background: 'transparent', border: `1px solid ${C.tan}`, color: C.tan, borderRadius: 4, padding: '0.8rem', fontSize: '0.88rem', fontWeight: 700, cursor: 'pointer' }}
+                >
+                  Something is missing — complete anyway
+                </button>
+                <button
+                  onClick={() => packOutAsk.resolve(null)}
+                  style={{ background: 'transparent', border: 'none', color: C.lightBrown, padding: '0.6rem', fontSize: '0.85rem', cursor: 'pointer', textDecoration: 'underline' }}
+                >
+                  Keep packing
+                </button>
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
+                <label style={{ color: C.lightBrown, fontSize: '0.85rem' }}>
+                  What&apos;s missing, and why? (e.g. &ldquo;customer declined organs&rdquo;)
+                </label>
+                <input
+                  autoFocus
+                  value={packOutReason}
+                  onChange={e => setPackOutReason(e.target.value)}
+                  onKeyDown={e => { if (e.key === 'Enter' && packOutReason.trim()) packOutAsk.resolve({ reason: packOutReason.trim() }) }}
+                  style={{ background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(166,120,90,0.5)', color: C.cream, borderRadius: 4, padding: '0.7rem', fontSize: '0.95rem' }}
+                />
+                <button
+                  disabled={!packOutReason.trim()}
+                  onClick={() => packOutAsk.resolve({ reason: packOutReason.trim() })}
+                  style={{ background: packOutReason.trim() ? C.tan : 'rgba(201,168,130,0.3)', color: C.dark, border: 'none', borderRadius: 4, padding: '0.85rem', fontSize: '0.9rem', fontWeight: 700, cursor: packOutReason.trim() ? 'pointer' : 'default' }}
+                >
+                  Complete with this note
+                </button>
+                <button
+                  onClick={() => setPackOutTyping(false)}
+                  style={{ background: 'transparent', border: 'none', color: C.lightBrown, padding: '0.5rem', fontSize: '0.85rem', cursor: 'pointer', textDecoration: 'underline' }}
+                >
+                  Back
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
