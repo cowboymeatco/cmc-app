@@ -69,9 +69,21 @@ const JOB_TYPE_WORDS: Record<string, string> = {
 // no bare "VA" — the recipient field often holds a customer name, and a wrong
 // match here prints a WIP tag on somebody's finished box.
 const WIP_LABEL_RE = /\b(wip|work in progress|value ?add)\b/i
+const WIP_MARKERS  = new RegExp(WIP_LABEL_RE.source, 'gi')
 
 export function isWIPBoxLabel(boxLabel?: string | null): boolean {
   return WIP_LABEL_RE.test(boxLabel || '')
+}
+
+// "WIP — snack sticks" → "snack sticks": the marker off, the intent left.
+export const boxLabelText = (boxLabel?: string | null) =>
+  (boxLabel || '').trim().replace(WIP_MARKERS, '').replace(/^[\s—–\-:·]+|[\s—–\-:·]+$/g, '').trim()
+
+// The intent the crew typed on the box, or null. Only a label carrying the WIP
+// marker is one: a bare name in that field ("JAMIE ULRICH", "BOX A") says who
+// the box is for, not what it becomes.
+export function crewIntent(boxLabel?: string | null): string | null {
+  return isWIPBoxLabel(boxLabel) ? boxLabelText(boxLabel) || null : null
 }
 
 // The intent line is the whole point of the tag — "make sticks", "make jerky".
@@ -119,10 +131,8 @@ export function wipDataFromBox(box: BoxRecord, scans: BoxScan[], animal?: LabelA
     .map(([name, v]) => ({ name, count: v.count, weight: v.weight }))
     .sort((a, b) => b.weight - a.weight)
 
-  // Strip the WIP marker out of the recipient field so the intent reads clean:
-  // "WIP — snack sticks" prints as "SNACK STICKS".
-  const rawLabel = (box.box_label || '').trim()
-  const intent = rawLabel.replace(WIP_LABEL_RE, '').replace(/^[\s—–\-:·]+|[\s—–\-:·]+$/g, '').trim()
+  // The WIP marker comes off the recipient field so the intent reads clean.
+  const intent = boxLabelText(box.box_label)
 
   // Verbatim — the crew's own session name, weight and all (see nameCarriesWeight).
   const customer = (box.customer_name || '').trim()
