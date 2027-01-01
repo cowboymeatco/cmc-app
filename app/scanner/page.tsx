@@ -40,6 +40,25 @@ function detectSpecies(plu: string): string {
   return ''
 }
 
+// A gun types a whole barcode in well under a second, one key every few ms; a
+// person's keys are a tenth of a second or more apart. Any key this close to
+// the one before it is the gun's.
+const GUN_KEY_GAP_MS = 60
+
+// A field the keyboard is meant to type into. Checkboxes, radios and buttons
+// are inputs too, and a select would read digits as a jump to an option — a
+// scan landing on any of those still goes to the scan bar. Only these keep
+// their own keys.
+const NON_TEXT_INPUTS = new Set(['checkbox', 'radio', 'button', 'submit', 'reset', 'range', 'color', 'file', 'image'])
+function isTextField(el: Element | null): boolean {
+  if (!el) return false
+  const h = el as HTMLElement
+  if (h.isContentEditable) return true
+  if (el.tagName === 'TEXTAREA') return true
+  if (el.tagName === 'INPUT') return !NON_TEXT_INPUTS.has(((el as HTMLInputElement).type || 'text').toLowerCase())
+  return false
+}
+
 // ── Barcode decode ─────────────────────────────────────────────────────────────
 // Hobart EAN-13 weight-embedded format:
 //   [0]     = '2' (weight-embedded prefix)
@@ -871,6 +890,8 @@ export default function ScannerPage() {
   // has already been typed — this ref is what the next character appends to.
   const scanValueRef  = useRef('')
   const applyScanRef  = useRef<((raw: string) => void) | null>(null)
+  // The gun's Enter, wherever focus was when it landed — see finishScan.
+  const finishScanRef = useRef<(() => void) | null>(null)
   // Tray-seal capture when nothing is open to scan into. Digits buffer here
   // and Enter (the gun's suffix) fires the packaging jump.
   const sealBufRef      = useRef('')
@@ -892,6 +913,7 @@ export default function ScannerPage() {
   editBoxScanRef.current = openEditBoxFor
   takeOutScanRef.current = takeOutScan
   applyScanRef.current  = applyScanInput
+  finishScanRef.current = finishScan
   traySealRef.current   = handleTraySeal
   ciScanRef.current     = handleCiScan
 
@@ -1305,22 +1327,39 @@ export default function ScannerPage() {
   })
 
   // ── Global key redirect: digits → scan input ─────────────────────────────────
+  // Scanner focus fix (Charlie, 2026-12-21: "why isn't the scanner recognizing
+  // barcodes"). The Teini station went ten minutes without a save: focus sat on
+  // the Box 4 tab, the gun's characters never reached the scan bar, and its
+  // Enter suffix clicked that tab about 150 times in 25 seconds. Three guards:
+  //   • a key that arrives in a gun-speed burst (or a held, repeating Enter)
+  //     never presses a focused button — it ends the scan instead;
+  //   • a gun in Alt+keypad mode only types into a text field, so the first
+  //     Alt+Numpad key pulls focus to the scan bar before the character lands;
+  //   • clicks and coming back to the window hand focus back to the bar (below).
+  const lastKeyAtRef = useRef(0)
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       const box = activeBoxRef.current
       const target = e.target as HTMLElement
+      const now = performance.now()
+      const gunSpeed = now - lastKeyAtRef.current < GUN_KEY_GAP_MS
+      if (e.key !== 'Shift' && e.key !== 'Alt') lastKeyAtRef.current = now
+      // A gun's Enter, or a held one, landing on a button would press it.
+      const swallowEnter = e.key === 'Enter' && !isTextField(target) && (gunSpeed || e.repeat)
       if (!startedRef.current || !box || box.is_closed) {
         // Nothing open to scan into — the scans that mean anything here are a
         // cure seal off the slicer tray and a packing slip's CI code, each of
         // which jumps to its owner's session. Characters buffer until the gun's
         // Enter suffix; requiring the terminator means a stray EAN can never
         // fire on a 7-digit window of itself.
-        if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') return
+        if (isTextField(target)) return
         if (e.ctrlKey || e.metaKey || e.altKey) return
         if (/^[\dA-Za-z-]$/.test(e.key)) { sealBufRef.current += e.key; return }
         if (e.key === 'Enter') {
           const code = sealBufRef.current
           sealBufRef.current = ''
+          if (swallowEnter || code) e.preventDefault()
+          if (!code) return
           if (isCureTagNumber(code)) traySealRef.current?.(code)
           else if (isCarcassTag(code)) carcassHomeRef.current?.(code)
           else if (BOX_SERIAL_RE.test(code)) editBoxScanRef.current?.(code.toUpperCase())
@@ -1331,8 +1370,21 @@ export default function ScannerPage() {
         return
       }
       // Any other field — weight entry, notes, a modal — keeps its own keys.
-      if (target !== scanRef.current && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return
+      if (target !== scanRef.current && isTextField(target)) return
+      if (e.altKey && /^Numpad\d$/.test(e.code) && !e.ctrlKey && !e.metaKey) {
+        // Alt+keypad entry: Windows types the character when Alt comes up, into
+        // whatever has focus. Make that the scan bar.
+        if (target !== scanRef.current) scanRef.current?.focus()
+        return
+      }
       if (e.ctrlKey || e.metaKey || e.altKey) return
+      if (e.key === 'Enter' && target !== scanRef.current) {
+        if (!swallowEnter && !scanValueRef.current) return
+        e.preventDefault()
+        scanRef.current?.focus()
+        finishScanRef.current?.()
+        return
+      }
       if (/^[\dA-Za-z-]$/.test(e.key)) {
         // The scan bar is fed from here even when it already has focus. Letting
         // the browser type into it instead would make the DOM value the source
@@ -1357,6 +1409,41 @@ export default function ScannerPage() {
     }
   }, [started, activeBox])
 
+  // ── Keep the scan bar the thing that has focus ──────────────────────────────
+  // A click on a box tab, a button or the page left focus there, and a gun that
+  // only types into text fields then typed into nothing (2026-12-21). After any
+  // click, and whenever the window comes back to the front — the label tab
+  // takes it on every box close — focus returns to the bar unless the packer
+  // is in another text field on purpose (a weight, a note, a modal).
+  const [barFocused, setBarFocused] = useState(true)
+  useEffect(() => {
+    const boxOpen = () => startedRef.current && !!activeBoxRef.current && !activeBoxRef.current.is_closed
+    const reclaim = () => {
+      if (!boxOpen() || !document.hasFocus()) return
+      // A text field the packer clicked into, or a dropdown still open.
+      const el = document.activeElement
+      if (isTextField(el) || el?.tagName === 'SELECT') return
+      scanRef.current?.focus()
+    }
+    const sync = () => setBarFocused(document.hasFocus() && document.activeElement === scanRef.current)
+    // After the click has done its work (a modal's autoFocus field included).
+    const onClick = () => setTimeout(() => { reclaim(); sync() }, 0)
+    const onWinFocus = () => setTimeout(() => { reclaim(); sync() }, 0)
+    const onFocusChange = () => setTimeout(sync, 0)
+    document.addEventListener('click', onClick)
+    window.addEventListener('focus', onWinFocus)
+    window.addEventListener('blur', onFocusChange)
+    document.addEventListener('focusin', onFocusChange)
+    document.addEventListener('focusout', onFocusChange)
+    return () => {
+      document.removeEventListener('click', onClick)
+      window.removeEventListener('focus', onWinFocus)
+      window.removeEventListener('blur', onFocusChange)
+      document.removeEventListener('focusin', onFocusChange)
+      document.removeEventListener('focusout', onFocusChange)
+    }
+  }, [])
+
   // ── What a scan-bar value means ──────────────────────────────────────────────
   // Shared by the input's own onChange and the global key redirect, so a code
   // is read the same way however its characters arrived.
@@ -1377,6 +1464,19 @@ export default function ScannerPage() {
     if (isCureTagNumber(raw)) { openCureModal(raw); return }
     // Hobart EAN-13: digits only — the scan-queue effect fires once 13 arrive
     setScan(raw.replace(/\D/g, ''))
+  }
+
+  // Enter (the gun's suffix) on a code shorter than an EAN-13: a box or carcass
+  // tag, a cure seal, or a short barcode for doScan to judge. Reads the ref, not
+  // state — the gun's Enter can arrive before the last digit has rendered.
+  function finishScan() {
+    const v = scanValueRef.current
+    if (v.length === 0 || v.length >= 13) return
+    if (/^CMC-\d{8}-\d{3}$/.test(v)) addInput(v)
+    else if (/^CT-[0-9a-f-]{36}$/.test(v)) addInput(v)
+    else if (/^\d{5,6}-\w+(-[LR])?$/i.test(v)) addInput(v.toUpperCase())
+    else if (isCureTagNumber(v)) openCureModal(v)
+    else { setScan(''); doScan(v) }
   }
 
   // ── Process a scan ────────────────────────────────────────────────────────────
@@ -1441,6 +1541,9 @@ export default function ScannerPage() {
         // raw goes along so a weight that looks wrong later can be checked
         // against what the scale actually printed.
         body:    JSON.stringify({ box_id: box.id, plu_number: plu, item_name: itemName, weight_lbs: weightLbs, quantity: 1, barcode: raw }),
+        // Saves run one at a time, so a save that never answers would hold up
+        // every scan queued behind it. Give up, say so, and let the queue move.
+        signal:  AbortSignal.timeout(15000),
       })
       if (!res.ok) throw new Error(await res.text())
       const scan: ScanLine = await res.json()
@@ -3196,7 +3299,10 @@ export default function ScannerPage() {
   const totalWeight    = scans.reduce((s, sc) => s + (Number(sc.weight_lbs) || 0), 0)
   const isOpen         = activeBox && !activeBox.is_closed
   const closedWeight   = boxes.filter(b => b.is_closed).reduce((s, b) => s + (Number(b.total_weight_lbs) || 0), 0)
-  const borderColor    = flash === 'ok' ? C.green : flash === 'warn' ? C.yellow : flash === 'bad' ? C.red : isOpen ? 'rgba(201,168,130,0.5)' : 'rgba(166,120,90,0.2)'
+  // The bar can't take a scan — focus is somewhere else, or another window is
+  // in front. Say so before the packer scans into nothing.
+  const barNotReady    = !!isOpen && !barFocused
+  const borderColor    = flash === 'ok' ? C.green : flash === 'warn' ? C.yellow : flash === 'bad' ? C.red : barNotReady ? C.red : isOpen ? 'rgba(201,168,130,0.5)' : 'rgba(166,120,90,0.2)'
   const totalInputLbs  = inputs.reduce((s, i) => s + (Number(i.weight_lbs) || 0), 0)
 
   // ── The session name says one hog, the scanned tag says another ───────────
@@ -4093,15 +4199,7 @@ export default function ScannerPage() {
             // Backspace, paste and the like still land here; the gun's digits
             // come through the global key redirect above.
             onChange={e => applyScanInput(e.target.value)}
-            onKeyDown={e => {
-              if (e.key === 'Enter' && scanValue.length > 0 && scanValue.length < 13) {
-                if (/^CMC-\d{8}-\d{3}$/.test(scanValue)) addInput(scanValue)
-                else if (/^CT-[0-9a-f-]{36}$/.test(scanValue)) addInput(scanValue)
-                else if (/^\d{5,6}-\w+(-[LR])?$/i.test(scanValue)) addInput(scanValue.toUpperCase())
-                else if (isCureTagNumber(scanValue)) openCureModal(scanValue)
-                else { const v = scanValue; setScan(''); doScan(v) }
-              }
-            }}
+            onKeyDown={e => { if (e.key === 'Enter') finishScan() }}
             disabled={!isOpen}
             placeholder={
               !activeBox            ? 'Select or create a box above'
@@ -4114,6 +4212,11 @@ export default function ScannerPage() {
               color: C.cream, fontSize: '1.55rem', fontFamily: 'monospace', letterSpacing: '0.15em',
             }}
           />
+          {barNotReady && (
+            <span style={{ flexShrink: 0, color: C.red, fontWeight: 800, fontSize: '1.05rem', whiteSpace: 'nowrap' }}>
+              ⚠ Click here to scan
+            </span>
+          )}
           {scanValue && (
             <button onClick={e => { e.stopPropagation(); setScan('') }} style={{ background: 'none', border: 'none', color: C.lightBrown, cursor: 'pointer', fontSize: '1.3rem', lineHeight: 1 }}>×</button>
           )}
