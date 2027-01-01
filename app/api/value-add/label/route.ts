@@ -5,6 +5,7 @@ import { generateWIPLabel, wipDataFromJob, WIPJob } from '@/lib/labelWIP'
 import { parseRoll, type LabelFlags } from '@/lib/label'
 import { carcassesForCard } from '@/lib/sessionLinks'
 import { JOB_WITH_LOAD } from '@/lib/valueAddLoads'
+import { orderShips } from '@/lib/ownerDelivery'
 
 export const dynamic = 'force-dynamic'
 
@@ -21,6 +22,8 @@ export const dynamic = 'force-dynamic'
 //                     note saying to pick one, never a guessed mark.
 //   &usda=1 &nfs=1 &exempt=1
 //                     The older per-print flags; they still win over everything.
+//   &t=1|0            Force the boxed T on or off. Absent, the job's linked cut
+//                     card says whether the order leaves on a truck.
 
 const USDA:     LabelFlags = { usda_bug: true,  not_for_sale: false, retail_exempt: false, not_for_human: false }
 const CUSTOM:   LabelFlags = { usda_bug: false, not_for_sale: true,  retail_exempt: false, not_for_human: false }
@@ -41,6 +44,13 @@ async function inspectionFromCard(cardId: string | null): Promise<{ flags: Label
   if (kinds.includes('Custom')) return { flags: CUSTOM, note: null }
   if (kinds.includes('USDA'))   return { flags: USDA,   note: null }
   return { flags: UNMARKED, note: 'the carcass carries no kill type — pick the inspection level on the job card when printing' }
+}
+
+// Does this job's order leave on a truck? Only a linked card can say.
+async function jobShips(cardId: string | null, customer: string | null): Promise<boolean> {
+  if (!cardId) return false
+  const { data } = await supabaseAdmin.from('cutting_instructions').select('data').eq('id', cardId).maybeSingle()
+  return orderShips(data?.data, [customer])
 }
 
 export async function GET(req: NextRequest) {
@@ -86,8 +96,11 @@ export async function GET(req: NextRequest) {
   else if (insp === 'exempt') flags = EXEMPT
   else ({ flags, note } = await inspectionFromCard(job.linked_cutting_instruction_id))
 
+  const t = sp.get('t')
+  const transport = t != null ? t === '1' : await jobShips(job.linked_cutting_instruction_id, job.customer_name)
+
   return new NextResponse(
-    generateWIPLabel(wipDataFromJob(job, { loadMates, inspectionNote: note }), flags, parseRoll(sp.get('roll'))),
+    generateWIPLabel(wipDataFromJob(job, { loadMates, inspectionNote: note, transport }), flags, parseRoll(sp.get('roll'))),
     { headers: { 'Content-Type': 'text/html;charset=utf-8', 'Cache-Control': 'no-store' } },
   )
 }

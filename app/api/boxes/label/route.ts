@@ -3,11 +3,13 @@ import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabaseAdmin'
 import { generateLabel, parseRoll, LabelFlags, LabelAnimal, BoxRecord, BoxScan } from '@/lib/label'
 import { generateCMBLabel } from '@/lib/labelCMB'
-import { generateWIPLabel, wipDataFromBox, isWIPBoxLabel } from '@/lib/labelWIP'
+import { generateWIPLabel, wipDataFromBox, isWIPBoxLabel, crewIntent, boxLabelText } from '@/lib/labelWIP'
 import { generatePretag } from '@/lib/labelPretag'
-import { resolveCuttingInstruction, CIMatch } from '@/lib/cutCardLookup'
-import { deliveryForCustomer } from '@/lib/ownerDelivery'
-import { parseSmokehouseOrders, roundJerkyLabel, classifyBoxProduct, allocateIntent, primalValueAdd, isSameParty, CICard } from '@/lib/wipIntent'
+import { resolveCuttingInstruction } from '@/lib/cutCardLookup'
+import { orderShips } from '@/lib/ownerDelivery'
+import { parseSmokehouseOrders, roundJerkyLabel, classifyBoxProduct, allocateIntent, primalValueAdd, primalInBox, CICard } from '@/lib/wipIntent'
+
+type BoxItem = { name: string; weight?: number }
 
 // Central Montana Beef cases get their US Foods label (4x6, GTIN barcode)
 // instead of the standard CMC box label. Sessions are named "CMB", "CMB 26181",
@@ -19,8 +21,8 @@ const isCMBCustomer = (name: string) => /^\s*(cmb\b|central\s+montana)/i.test(na
 // Central Montana Beef as the contact behind it — and it still ships on CMB's
 // US Foods label (Charlie, 2026-09-25). So when the box name doesn't say CMB,
 // the session's cut card gets asked: either name on it counts.
-async function cardSaysCMB(box: BoxRecord): Promise<boolean> {
-  const match = await resolveCuttingInstruction(box.customer_name, box.pack_date)
+async function cardSaysCMB(box: BoxRecord, items: BoxItem[]): Promise<boolean> {
+  const match = await resolveCuttingInstruction(box.customer_name, box.pack_date, items)
   return !!match?.cards.some(c =>
     ['customerName', 'businessName', 'contactName'].some(k => isCMBCustomer(String(c.data?.[k] ?? ''))))
 }
@@ -34,14 +36,9 @@ async function cardSaysCMB(box: BoxRecord): Promise<boolean> {
 // named on the box ("FOR: …") first, then the box's customer. A split card
 // whose shares differ and that names neither prints no T — the printed cut
 // card still says which share ships. Override per-print with ?t=1 or ?t=0.
-async function boxShips(box: BoxRecord): Promise<boolean> {
-  const match = await resolveCuttingInstruction(box.customer_name, box.pack_date)
-  if (!match) return false
-  return match.cards.some(c => {
-    let e = box.box_label ? deliveryForCustomer(c.data, box.box_label) : undefined
-    if (!e || e === 'ambiguous') e = deliveryForCustomer(c.data, box.customer_name)
-    return !!e && e !== 'ambiguous' && e.choice !== 'pickup'
-  })
+async function boxShips(box: BoxRecord, items: BoxItem[]): Promise<boolean> {
+  const match = await resolveCuttingInstruction(box.customer_name, box.pack_date, items)
+  return !!match?.cards.some(c => orderShips(c.data, [box.box_label, box.customer_name]))
 }
 
 async function isWIPBox(box: BoxRecord): Promise<boolean> {
@@ -104,7 +101,9 @@ async function resolveAnimal(box: BoxRecord): Promise<LabelAnimal | undefined> {
 
 function ordersAcross(cards: CICard[]) {
   return cards.flatMap((c, i) =>
-    parseSmokehouseOrders(c.data).map(o => ({ ...o, key: cards.length > 1 ? `${i}:${o.key}` : o.key })))
+    parseSmokehouseOrders(c.data).map(o => ({
+      ...o, key: c.slot != null || cards.length > 1 ? `${c.slot ?? i}:${o.key}` : o.key,
+    })))
 }
 
 /**
@@ -118,10 +117,19 @@ function agreedAssignment(
   cards: CICard[],
   fn: (data: Record<string, unknown>) => { key: string; label: string } | null,
 ): { key: string; label: string } | null {
-  const hits = cards.map(c => fn(c.data)).filter(Boolean) as { key: string; label: string }[]
-  const distinct = new Map(hits.map(h => [h.label, h]))
+  const distinct = askedOf(cards, fn)
   return distinct.size === 1 ? [...distinct.values()][0] : null
 }
+
+function askedOf(cards: CICard[], fn: (data: Record<string, unknown>) => { key: string; label: string } | null) {
+  const hits = cards.map(c => fn(c.data)).filter(Boolean) as { key: string; label: string }[]
+  return new Map(hits.map(h => [h.label, h]))
+}
+
+// What the tag says when the box has no intent and no card could give it one.
+// "VALUE ADD" read like an answer; this sends somebody to look (Charlie,
+// 2026-12-31).
+const CHECK_CARD = 'Check cut card'
 
 type WIPIntentHit = {
   // null when the cut card has value-add on it but nothing can say which order
@@ -136,28 +144,39 @@ type WIPIntentHit = {
 
 // Decide what this box is for and remember it. Assignment is sticky: once a box
 // has started filling an order, reprinting its tag must not move it.
-async function resolveWIPIntent(box: BoxRecord, items: { name: string; weight?: number }[], boxLbs: number): Promise<WIPIntentHit | null> {
+async function resolveWIPIntent(box: BoxRecord, items: BoxItem[], boxLbs: number): Promise<WIPIntentHit | null> {
   const product = classifyBoxProduct(items)
+
+  // The scope list is for a box nobody has spoken for. Once this box has its own
+  // intent — off the card, or typed on it by the crew — the animal's other
+  // orders are some other box's job, and printing them here put SNACK STICKS on
+  // a plate bound for bacon (Charlie, 2026-12-31: "Why are the snack sticks on
+  // this box too?"). A trim box filling one of several orders still shows them
+  // all: that trim is what every one of them is made from.
+  const scopeFor = (orders: WIPIntentHit['orders'], hasIntent: boolean) =>
+    hasIntent && !orders.some(o => o.current) ? [] : orders
 
   // Already assigned on an earlier print — reuse it verbatim. No source note:
   // the decision is settled, and how it was first reached is no longer news.
   // The order list still resolves fresh — it's scope, not assignment, and a
   // two-flavor order must show both flavors even on a reprint.
   if (box.wip_intent_label) {
-    // Scope resolves for every box, not just trim ones — a round or shoulder
-    // tub still belongs to an animal that owes a smokehouse order, and the crew
-    // reads that list to know what else is coming (Jill, 2026-08-20).
     let orders: WIPIntentHit['orders'] = []
-    const match = await resolveCuttingInstruction(box.customer_name, box.pack_date)
+    const match = await resolveCuttingInstruction(box.customer_name, box.pack_date, items)
     if (match) {
       orders = ordersAcross(match.cards)
         .map(o => ({ label: o.label, lbs: o.lbs, current: o.key === box.wip_intent_key }))
     }
-    return { label: box.wip_intent_label, source: '', orders }
+    return { label: box.wip_intent_label, source: '', orders: scopeFor(orders, true) }
   }
 
-  const match = await resolveCuttingInstruction(box.customer_name, box.pack_date)
-  if (!match) return null
+  // What the crew wrote on the box, if they wrote an intent and not a name.
+  const typed = crewIntent(box.box_label)
+  // Anything at all to print in the intent box: an intent, or the holder's name.
+  const hasLabel = !!boxLabelText(box.box_label)
+
+  const match = await resolveCuttingInstruction(box.customer_name, box.pack_date, items)
+  if (!match) return { label: hasLabel ? null : CHECK_CARD, source: '', orders: [] }
   const cards = match.cards
 
   let assignment: { key: string; label: string } | null = null
@@ -207,17 +226,28 @@ async function resolveWIPIntent(box: BoxRecord, items: { name: string; weight?: 
   // never competes for the brat pounds and never needs allocating.
   if (!assignment) assignment = agreedAssignment(cards, d => primalValueAdd(d, product))
 
+  // A box that is mostly plate or brisket with a round roast on top classifies
+  // as "round", and the round has nothing to say unless it was sent to jerky.
+  // Let the cut that fills the box answer.
+  if (!assignment) {
+    const primal = primalInBox(items)
+    if (primal === 'plate' || primal === 'brisket') assignment = agreedAssignment(cards, d => primalValueAdd(d, primal))
+  }
+
   // Nothing here can say which order this tub starts — a mixed box, or a card
   // whose only value-add is on a primal this box isn't holding. Print the scope
   // anyway and leave the intent as whatever the crew wrote on the box: a
   // GUESSED intent on a WIP tag is how the wrong thing gets made, but printing
   // nothing is how the smokehouse never hears about the order at all.
   if (!assignment) {
-    return allOrders.length
+    // Two of the customer's cards want different things from this cut. That's a
+    // card nobody has settled, the same as finding none.
+    const fork = !hasLabel && askedOf(cards, d => primalValueAdd(d, primalInBox(items))).size > 1
+    return allOrders.length || fork
       ? {
-          label:  null,
+          label:  fork ? CHECK_CARD : null,
           source: match.via,
-          orders: allOrders.map(o => ({ label: o.label, lbs: o.lbs, current: false })),
+          orders: scopeFor(allOrders.map(o => ({ label: o.label, lbs: o.lbs, current: false })), !!typed),
         }
       : null
   }
@@ -235,7 +265,7 @@ async function resolveWIPIntent(box: BoxRecord, items: { name: string; weight?: 
   return {
     label:  assignment.label,
     source: match.via,
-    orders: allOrders.map(o => ({ label: o.label, lbs: o.lbs, current: o.key === assignment!.key })),
+    orders: scopeFor(allOrders.map(o => ({ label: o.label, lbs: o.lbs, current: o.key === assignment!.key })), true),
   }
 }
 
@@ -311,16 +341,22 @@ export async function GET(req: NextRequest) {
     retail_exempt: exemptParam != null ? exemptParam === '1' : sessionType === 'Retail Exempt',
   }
 
+  // What's in the box, for picking between a customer's cards.
+  const contents: BoxItem[] = scans.map(s => ({ name: s.item_name || '', weight: Number(s.weight_lbs) || 0 }))
+
   const format = searchParams.get('format')
   const useWIP = format === 'wip' || (format == null && await isWIPBox(box))
   const useCMB = format === 'cmb' || (!useWIP && format !== 'std' &&
-    (isCMBCustomer(box.customer_name) || await cardSaysCMB(box)))
+    (isCMBCustomer(box.customer_name) || await cardSaysCMB(box, contents)))
+
+  const tParam = searchParams.get('t')
+  const ships  = async () => tParam != null ? tParam === '1' : await boxShips(box, contents)
 
   // The WIP tag carries the same inspection flags as the finished box label, so
   // value add can see what level the product left the processing room under.
   let html: string
   if (useWIP) {
-    const base = wipDataFromBox(box, scans, animal)
+    const base = { ...wipDataFromBox(box, scans, animal), transport: await ships() }
     const hit  = await resolveWIPIntent(box, base.items, base.weightLbs ?? 0)
     html = generateWIPLabel(
       hit ? { ...base, intent: hit.label ?? base.intent, intentSource: hit.source, orders: hit.orders } : base,
@@ -331,9 +367,7 @@ export async function GET(req: NextRequest) {
     // narrow label that would be rejected at receiving.
     html = generateCMBLabel(box, scans, { productGtin: searchParams.get('product'), lot: searchParams.get('lot') })
   } else {
-    const tParam = searchParams.get('t')
-    const transport = tParam != null ? tParam === '1' : await boxShips(box)
-    html = generateLabel(box, scans, flags, animal, roll, transport)
+    html = generateLabel(box, scans, flags, animal, roll, await ships())
   }
 
   return new NextResponse(html, {

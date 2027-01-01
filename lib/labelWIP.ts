@@ -37,6 +37,9 @@ export interface WIPTagData {
   // Why the inspection band is unmarked, when it is — so the crew knows the
   // fix (pick the level on the job card) instead of reading it as a verdict.
   inspectionNote?:   string | null
+  boxNumber?:        number | null
+  // The order leaves on a truck — prints the same boxed T as the box label.
+  transport?:        boolean
 }
 
 export interface WIPJob {
@@ -69,9 +72,21 @@ const JOB_TYPE_WORDS: Record<string, string> = {
 // no bare "VA" — the recipient field often holds a customer name, and a wrong
 // match here prints a WIP tag on somebody's finished box.
 const WIP_LABEL_RE = /\b(wip|work in progress|value ?add)\b/i
+const WIP_MARKERS  = new RegExp(WIP_LABEL_RE.source, 'gi')
 
 export function isWIPBoxLabel(boxLabel?: string | null): boolean {
   return WIP_LABEL_RE.test(boxLabel || '')
+}
+
+// "WIP — snack sticks" → "snack sticks": the marker off, the intent left.
+export const boxLabelText = (boxLabel?: string | null) =>
+  (boxLabel || '').trim().replace(WIP_MARKERS, '').replace(/^[\s—–\-:·]+|[\s—–\-:·]+$/g, '').trim()
+
+// The intent the crew typed on the box, or null. Only a label carrying the WIP
+// marker is one: a bare name in that field ("JAMIE ULRICH", "BOX A") says who
+// the box is for, not what it becomes.
+export function crewIntent(boxLabel?: string | null): string | null {
+  return isWIPBoxLabel(boxLabel) ? boxLabelText(boxLabel) || null : null
 }
 
 // The intent line is the whole point of the tag — "make sticks", "make jerky".
@@ -83,13 +98,14 @@ export function wipIntent(job: WIPJob): string {
 
 // ── Adapters ──────────────────────────────────────────────────────────────────
 
-export function wipDataFromJob(job: WIPJob, extra: { loadMates?: string[]; inspectionNote?: string | null } = {}): WIPTagData {
+export function wipDataFromJob(job: WIPJob, extra: { loadMates?: string[]; inspectionNote?: string | null; transport?: boolean } = {}): WIPTagData {
   const customer = (job.customer_name || '').trim()
   return {
     batchCode:         job.load?.batch_code ?? null,
     sealNumber:        job.seal_number ?? null,
     loadMates:         extra.loadMates ?? [],
     inspectionNote:    extra.inspectionNote ?? null,
+    transport:         extra.transport ?? false,
     customer:          customer || 'CMC SHELF STOCK',
     keepSeparate:      !!customer,
     sourceDescription: job.source_description,
@@ -119,10 +135,8 @@ export function wipDataFromBox(box: BoxRecord, scans: BoxScan[], animal?: LabelA
     .map(([name, v]) => ({ name, count: v.count, weight: v.weight }))
     .sort((a, b) => b.weight - a.weight)
 
-  // Strip the WIP marker out of the recipient field so the intent reads clean:
-  // "WIP — snack sticks" prints as "SNACK STICKS".
-  const rawLabel = (box.box_label || '').trim()
-  const intent = rawLabel.replace(WIP_LABEL_RE, '').replace(/^[\s—–\-:·]+|[\s—–\-:·]+$/g, '').trim()
+  // The WIP marker comes off the recipient field so the intent reads clean.
+  const intent = boxLabelText(box.box_label)
 
   // Verbatim — the crew's own session name, weight and all (see nameCarriesWeight).
   const customer = (box.customer_name || '').trim()
@@ -139,6 +153,7 @@ export function wipDataFromBox(box: BoxRecord, scans: BoxScan[], animal?: LabelA
 
   return {
     customer:          customer || 'CMC',
+    boxNumber:         box.box_number,
     keepSeparate:      !isStock,
     sourceDescription: items.length === 1 ? items[0].name : (items.length > 1 ? `${items.length} items` : null),
     // A resolved order off the cut card beats whatever was scribbled on the box.
@@ -226,6 +241,16 @@ export function generateWIPLabel(data: WIPTagData, flags: LabelFlags = DEFAULT_F
   .keepsep { font-size: 9pt; font-weight: bold; text-align: center; letter-spacing: 0.06em;
              border: 1.5px solid #000; padding: 1px 0; margin: 2px 0; }
   .producer{ font-family: 'Arial Narrow', Arial, sans-serif; font-size: 10pt; text-align: center; }
+  /* T and V sit where they do on the box label (lib/label.ts): T far left, V
+     beside it, and the V keeps its place when there is no T. */
+  .boxrow  { position: relative; min-height: 0.57in; padding-left: 1.2in; margin: 3px 0; text-align: center;
+             display: flex; flex-direction: column; justify-content: center; }
+  .tmark   { position: absolute; left: 0; top: 50%; transform: translateY(-50%); width: 0.55in; height: 0.55in;
+             border: 3px solid #000; border-radius: 3px; display: flex; align-items: center; justify-content: center;
+             font-family: 'Arial Black', Arial, sans-serif; font-size: 30pt; font-weight: 900; line-height: 1; }
+  .tmark.v { left: 0.6in; }
+  .bx      { font-size: 15pt; font-weight: bold; line-height: 1; }
+  .bx b    { font-size: 26pt; }
   .intent-k{ font-size: 8.5pt; font-weight: bold; letter-spacing: 0.14em; text-align: center; margin-top: 2px; }
   /* Scope block — what the animal owes value add when this tub isn't tied to
      one order. Quieter than INTENT so it never reads as the instruction. */
@@ -283,6 +308,12 @@ ${roll !== '62mm' ? '' : `
   .cust    { font-size: 14pt; line-height: 1; }
   .keepsep { font-size: 7.5pt; padding: 0; margin: 1px 0; }
   .producer{ font-size: 8.5pt; }
+  /* One short line, letters and box number together: this tag has 5in. */
+  .boxrow  { min-height: 0.36in; padding-left: 0.78in; margin: 2px 0; }
+  .tmark   { width: 0.35in; height: 0.35in; border-width: 2px; font-size: 18pt; }
+  .tmark.v { left: 0.39in; }
+  .bx      { font-size: 11pt; }
+  .bx b    { font-size: 18pt; }
   .intent-k{ font-size: 7.5pt; margin-top: 1px; }
   .intent  { font-size: 14pt; padding: 2px 3px; margin-bottom: 2px; }
   .intent.multi { font-size: 11pt; }
@@ -322,6 +353,11 @@ ${roll !== '62mm' ? '' : `
   ${data.keepSeparate ? `<div class="keepsep">CUSTOMER PRODUCT — KEEP SEPARATE</div>` : ''}
   ${data.producer ? `<div class="producer">Producer: <b>${esc(data.producer)}</b></div>` : ''}
   ${exemptHTML ? `<div style="text-align:center">${exemptHTML}</div>` : ''}
+
+  <div class="boxrow">
+    ${data.transport ? `<div class="tmark">T</div>` : ''}<div class="tmark v">V</div>
+    ${data.boxNumber != null ? `<div class="bx">Box <b>${data.boxNumber}</b></div>` : ''}
+  </div>
 
   <div class="intent-k">INTENT</div>
   ${intentHTML}

@@ -5,7 +5,8 @@
 // another's is worse than either of them being wrong alone.
 
 import { supabaseAdmin } from '@/lib/supabaseAdmin'
-import { isSameParty, CICard } from '@/lib/wipIntent'
+import { boxSpecies, isLinkedParty, isSameParty, CICard } from '@/lib/wipIntent'
+import { speciesKey } from '@/lib/grindAll'
 
 // Names as the floor writes them vs. as the cut card holds them: the box says
 // "Travis Buck 204#", the card says "Travis Buck". Strip the hanging weight and
@@ -21,7 +22,7 @@ export const normName = (n: string) =>
 
 export interface CIMatch { cards: CICard[]; via: string; name: string }
 
-type CIRow = { data?: unknown; customer_name?: string; customer_id?: string | null; species?: string | null; scale_label?: string | null }
+type CIRow = { data?: unknown; customer_name?: string; customer_id?: string | null; species?: string | null; scale_label?: string | null; status?: string | null }
 
 // Which of these cards belongs to the session on the bench.
 //
@@ -38,12 +39,27 @@ function theOneFor(rows: CIRow[], customerName: string): CIRow | null {
   return named.length === 1 ? named[0] : null
 }
 
+// Everything scanned into this session's boxes so far, by name.
+async function sessionItems(customerName: string, packDate: string): Promise<{ name: string }[]> {
+  const boxes = await supabaseAdmin.from('boxes').select('id').eq('customer_name', customerName).eq('pack_date', packDate)
+  const ids = (boxes.data ?? []).map(b => b.id)
+  if (!ids.length) return []
+  const scans = await supabaseAdmin.from('box_scans').select('item_name').in('box_id', ids)
+  return (scans.data ?? []).map(s => ({ name: s.item_name ?? '' }))
+}
+
 // Find the customer's cut card. Tries the databased links first, but in
 // practice most sessions have neither — carcass_assignments has a handful of
 // rows and no cutting instruction carries an appointment_id — so the name match
 // is what actually connects a box to its orders today. How it matched gets
 // printed on the tag, because a name match deserves to be visible.
-export async function resolveCuttingInstruction(customerName: string, packDate: string): Promise<CIMatch | null> {
+//
+// `items` is what's in the box, for callers holding one. It only matters to a
+// name match: a customer with a hog card and a beef card has two answers, and a
+// box of beef plate belongs to the beef one (Charlie, 2026-12-31).
+export async function resolveCuttingInstruction(
+  customerName: string, packDate: string, items?: { name: string }[],
+): Promise<CIMatch | null> {
   const pick = (row: CIRow | null, via: string): CIMatch | null =>
     row?.data
       ? { cards: [{ data: row.data as Record<string, unknown>, customerId: row.customer_id ?? null, species: row.species ?? null, scaleLabel: row.scale_label ?? null }], via, name: row.customer_name ?? '' }
@@ -117,17 +133,36 @@ export async function resolveCuttingInstruction(customerName: string, packDate: 
   // german brat order sat on the whole-hog card (Charlie, 2026-08-01).
   const target = normName(customerName)
   if (!target) return null
-  const all = await supabaseAdmin.from('cutting_instructions').select('data, customer_name, customer_id, species, scale_label')
+  const all = await supabaseAdmin.from('cutting_instructions').select('data, customer_name, customer_id, species, scale_label, status')
   const matches = (all.data ?? []).filter(r => normName(r.customer_name ?? '') === target)
   if (!matches.length) return null
 
   const cards: CICard[] = matches
     .filter(r => r.data)
-    .map(r => ({ data: r.data as Record<string, unknown>, customerId: r.customer_id ?? null, species: r.species ?? null, scaleLabel: r.scale_label ?? null }))
+    .map(r => ({ data: r.data as Record<string, unknown>, customerId: r.customer_id ?? null, species: r.species ?? null, scaleLabel: r.scale_label ?? null, archived: r.status === 'archived' }))
   if (!cards.length) return null
-  if (cards.length > 1 && !isSameParty(cards)) return null
+  const name = matches[0].customer_name ?? ''
+  if (cards.length > 1) {
+    cards.forEach((c, i) => { c.slot = i })
+    const ofSpecies = (sp: string | null) => sp ? cards.filter(c => speciesKey(c.species) === sp) : []
 
-  return { cards, via: cards.length > 1 ? 'name-multi' : 'name', name: matches[0].customer_name ?? '' }
+    if (isSameParty(cards)) {
+      // Same customer, more than one animal: what's in the box picks the card.
+      // Only after that test — a species is no proof of whose animal it is.
+      const fits = ofSpecies(boxSpecies(items ?? []))
+      if (fits.length) return { cards: fits, via: fits.length > 1 ? 'name-multi' : 'name', name }
+    } else {
+      // Tied together by phone. Enough to say July's hog and December's beef are
+      // one customer's, so the contents can choose between them — but if that
+      // doesn't come down to one live card, nobody gets a guess.
+      if (!isLinkedParty(cards)) return null
+      const species = boxSpecies(items ?? await sessionItems(customerName, packDate))
+      const fits    = ofSpecies(species).filter(c => !c.archived)
+      return fits.length === 1 ? { cards: fits, via: 'name', name } : null
+    }
+  }
+
+  return { cards, via: cards.length > 1 ? 'name-multi' : 'name', name }
 }
 
 // Every smokehouse order this customer has open, across all her cards. Keys get
