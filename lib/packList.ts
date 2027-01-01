@@ -21,6 +21,14 @@ export type PackRow = {
   // A package the bench expects that the printed sheet leaves off — the
   // smokehouse products, which print on the value-add page instead.
   benchOnly?:    boolean
+  // Something ordered on top of the cuts: bacon bought from the retail freezer
+  // ('retail') or a product built from this animal's trim in the smokehouse
+  // ('smokehouse'). The bench has to see these through before a session
+  // moves on (lib/addonCheck.ts) - an add-on is the line a customer notices
+  // missing, and the one they were billed for (Charlie, 2026-12-21).
+  addon?:        'retail' | 'smokehouse'
+  orderedLbs?:   number
+  addonPlu?:     string
 }
 
 // Bagged trim (trim.dest === 'bag'): the customer takes their trim un-ground in
@@ -1023,7 +1031,12 @@ export function buildPackList(d: any, species: string): PackRow[] {
     // on the smokehouse job when it runs, not on paper (Charlie, 2026-11-29).
     filteredPrs.push({ cut: 'Orders', spec: 'See value-add page', printOnly: true })
     // The products still go to the bench as write-in lines it can tick off.
-    smokeRows.forEach(([l, v]) => filteredPrs.push({ cut: l, spec: v, writeIn: true, benchOnly: true }))
+    // Pounds ordered ride along for the yield check (lib/addonCheck.ts);
+    // jerky by the round has none.
+    smokeRows.forEach(([l, v]) => {
+      const lbs = Number(/(\d+(?:\.\d+)?)\s*lbs?\b/i.exec(v)?.[1]) || 0
+      filteredPrs.push({ cut: l, spec: v, writeIn: true, benchOnly: true, addon: 'smokehouse', ...(lbs > 0 ? { orderedLbs: lbs } : {}) })
+    })
     // Trim and round held back for the smokehouse, by source — jerky's pounds
     // come off the round, not the trim (Charlie, 2026-11-29).
     smokehouseSourceRows(d.smokehouse, d, isBeef)
@@ -1048,6 +1061,9 @@ export function buildPackList(d: any, species: string): PackRow[] {
           'from the retail freezer — not this animal',
         ].filter(Boolean).join(' · '),
         noSpecies: true,
+        addon:      'retail',
+        orderedLbs: Number(u.lbs) > 0 ? Number(u.lbs) : undefined,
+        addonPlu:   u.plu ? String(u.plu) : undefined,
       })
     }
   }
@@ -1075,6 +1091,9 @@ export type ExpectedLine = {
   spec:    string
   isGrind: boolean
   writeIn: boolean
+  addon?:      'retail' | 'smokehouse'
+  orderedLbs?: number
+  addonPlu?:   string
 }
 
 // Two cards word the same package differently ("Leg (1)" on a split lamb, "Leg"
@@ -1154,6 +1173,9 @@ export function expectedLines(rows: PackRow[], species = ''): ExpectedLine[] {
       spec,
       isGrind: !!r.isGrind,
       writeIn: !!r.writeIn,
+      ...(r.addon ? { addon: r.addon } : {}),
+      ...(r.orderedLbs ? { orderedLbs: r.orderedLbs } : {}),
+      ...(r.addonPlu ? { addonPlu: r.addonPlu } : {}),
     })
   }
   return out

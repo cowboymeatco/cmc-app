@@ -6,6 +6,7 @@ import { DeliveryScan } from '@/lib/types'
 import { isoDate, isoDateTime } from '@/lib/dates'
 import { shortItemName } from '@/lib/itemName'
 import { parseCarcassTag, carcassTagLabel } from '@/lib/carcassTag'
+import { addonStates, shortAddons, describeAddon, addonOverrideNote, appendNote } from '@/lib/addonCheck'
 
 type Tab = 'schedule' | 'new' | 'loadout' | 'log' | 'baker'
 type LogFilter = 'all' | 'pending' | 'reviewed'
@@ -18,6 +19,7 @@ interface SessionLite {
   status:        string
   box_count:     number
   total_weight:  number
+  notes?:        string | null
 }
 
 const DEST_CFG: Record<Destination, { label: string; short: string; icon: string; color: string }> = {
@@ -1475,11 +1477,41 @@ function BakerStorageTab() {
   const totalWeight = inBaker.reduce((sum, s) => sum + (s.total_weight || 0), 0)
   const totalBoxes  = inBaker.reduce((sum, s) => sum + (s.box_count || 0), 0)
 
+  // An add-on the customer ordered (bacon, brots, sticks) that never got
+  // scanned holds the pickup the same way it holds the scanner: whoever hands
+  // it over types their name and why, and it lands on the session notes
+  // (Charlie, 2026-12-21). A failed read lets the pickup through - this is a
+  // safeguard, not a lock on the door.
+  async function addonNote(s: SessionLite): Promise<string | undefined | false> {
+    try {
+      const q = `customer_name=${encodeURIComponent(s.customer_name)}&date=${s.session_date}`
+      const [card, scans] = await Promise.all([
+        fetch(`/api/processing/expected?${q}`).then(r => r.json()),
+        fetch(`/api/boxes/scans?${q}`).then(r => r.json()),
+      ])
+      if (!card?.found || !Array.isArray(scans)) return undefined
+      const prev = s.notes ?? ''
+      const letGo = prev.split('\n').filter(n => n.includes('Add-on short, let go by'))
+      const shorts = shortAddons(addonStates(card.lines ?? [], scans, card.links ?? []), 'picked_up')
+        .filter(a => !letGo.some(n => n.includes(a.label)))
+      if (!shorts.length) return undefined
+      const who = window.prompt(
+        `ADD-ONS NOT PACKED for ${s.customer_name}:\n  • ${shorts.map(describeAddon).join('\n  • ')}\n\n` +
+        `Cancel to hold the pickup. To hand it over anyway, type your name.`)
+      if (who === null || !who.trim()) return false
+      const why = window.prompt('Why is it going out short? (e.g. "office crediting the bacon", "customer cancelled the add-on")')
+      if (why === null || !why.trim()) return false
+      return appendNote(prev, addonOverrideNote(who, why, shorts))
+    } catch { return undefined }
+  }
+
   async function markPickedUp(s: SessionLite) {
     setBusy(sessionKey(s))
+    const notes = await addonNote(s)
+    if (notes === false) { setBusy(''); return }
     await fetch('/api/processing/sessions', {
       method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ customer_name: s.customer_name, session_date: s.session_date, status: 'picked_up' }),
+      body: JSON.stringify({ customer_name: s.customer_name, session_date: s.session_date, status: 'picked_up', ...(notes !== undefined ? { notes } : {}) }),
     })
     setSessions(prev => prev.filter(x => sessionKey(x) !== sessionKey(s)))
     setBusy('')
