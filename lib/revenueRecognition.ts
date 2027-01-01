@@ -61,7 +61,12 @@ export const ENTERPRISES: { key: EnterpriseKey; label: string; source: Enterpris
 // kill & processing accounts (that money is what the schedule-fed harvest and
 // processing figures model — counting both would double it), shipping, and
 // discounts, which can't be attributed to one floor.
+//
+// Accounts are matched by their exact QuickBooks name. Seven were renamed in
+// January 2027: custom work dropped "CMC", and "CMC Wholesale" became "Carcass
+// Sales". Both names are listed so the page reads right on either side of it.
 export const INCOME_ACCOUNT_ENTERPRISE: Record<string, EnterpriseKey> = {
+  'Custom Smokehouse': 'valueAdd',
   'CMC Custom Smokehouse': 'valueAdd',
   'Wild Game Processing': 'valueAdd',
   'Beef Retail Sales': 'retail',
@@ -70,6 +75,9 @@ export const INCOME_ACCOUNT_ENTERPRISE: Record<string, EnterpriseKey> = {
   'Organ Sales': 'retail',
   'Vendor Retail Sales': 'retail',
   'Smokehouse Sales': 'retail',
+  'Beef Carcass Sales': 'wholesale',
+  'Hog Carcass Sales': 'wholesale',
+  'Lamb Carcass Sales': 'wholesale',
   'CMC Wholesale Beef Sales': 'wholesale',
   'CMC Wholesale Hog Sales': 'wholesale',
   'CMC Wholesale Lamb Sales': 'wholesale',
@@ -77,6 +85,9 @@ export const INCOME_ACCOUNT_ENTERPRISE: Record<string, EnterpriseKey> = {
 
 /** Income held out of the enterprises entirely, grouped for the footnote. */
 export const UNMAPPED_INCOME: Record<string, keyof BooksContext> = {
+  'Custom Beef Processing': 'customProcessing',
+  'Custom Hog Processing': 'customProcessing',
+  'Custom Lamb/Sheep/Goat Processing': 'customProcessing',
   'CMC Custom Beef Processing': 'customProcessing',
   'CMC Custom Hog Processing': 'customProcessing',
   'CMC Custom Lamb/Sheep/Goat Processing': 'customProcessing',
