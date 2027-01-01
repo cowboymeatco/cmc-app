@@ -6,7 +6,7 @@ import { generateCMBLabel } from '@/lib/labelCMB'
 import { generateWIPLabel, wipDataFromBox, isWIPBoxLabel, crewIntent, boxLabelText } from '@/lib/labelWIP'
 import { generatePretag } from '@/lib/labelPretag'
 import { resolveCuttingInstruction } from '@/lib/cutCardLookup'
-import { deliveryForCustomer } from '@/lib/ownerDelivery'
+import { orderShips } from '@/lib/ownerDelivery'
 import { parseSmokehouseOrders, roundJerkyLabel, classifyBoxProduct, allocateIntent, primalValueAdd, primalInBox, CICard } from '@/lib/wipIntent'
 
 type BoxItem = { name: string; weight?: number }
@@ -38,12 +38,7 @@ async function cardSaysCMB(box: BoxRecord, items: BoxItem[]): Promise<boolean> {
 // card still says which share ships. Override per-print with ?t=1 or ?t=0.
 async function boxShips(box: BoxRecord, items: BoxItem[]): Promise<boolean> {
   const match = await resolveCuttingInstruction(box.customer_name, box.pack_date, items)
-  if (!match) return false
-  return match.cards.some(c => {
-    let e = box.box_label ? deliveryForCustomer(c.data, box.box_label) : undefined
-    if (!e || e === 'ambiguous') e = deliveryForCustomer(c.data, box.customer_name)
-    return !!e && e !== 'ambiguous' && e.choice !== 'pickup'
-  })
+  return !!match?.cards.some(c => orderShips(c.data, [box.box_label, box.customer_name]))
 }
 
 async function isWIPBox(box: BoxRecord): Promise<boolean> {
@@ -354,11 +349,14 @@ export async function GET(req: NextRequest) {
   const useCMB = format === 'cmb' || (!useWIP && format !== 'std' &&
     (isCMBCustomer(box.customer_name) || await cardSaysCMB(box, contents)))
 
+  const tParam = searchParams.get('t')
+  const ships  = async () => tParam != null ? tParam === '1' : await boxShips(box, contents)
+
   // The WIP tag carries the same inspection flags as the finished box label, so
   // value add can see what level the product left the processing room under.
   let html: string
   if (useWIP) {
-    const base = wipDataFromBox(box, scans, animal)
+    const base = { ...wipDataFromBox(box, scans, animal), transport: await ships() }
     const hit  = await resolveWIPIntent(box, base.items, base.weightLbs ?? 0)
     html = generateWIPLabel(
       hit ? { ...base, intent: hit.label ?? base.intent, intentSource: hit.source, orders: hit.orders } : base,
@@ -369,9 +367,7 @@ export async function GET(req: NextRequest) {
     // narrow label that would be rejected at receiving.
     html = generateCMBLabel(box, scans, { productGtin: searchParams.get('product'), lot: searchParams.get('lot') })
   } else {
-    const tParam = searchParams.get('t')
-    const transport = tParam != null ? tParam === '1' : await boxShips(box, contents)
-    html = generateLabel(box, scans, flags, animal, roll, transport)
+    html = generateLabel(box, scans, flags, animal, roll, await ships())
   }
 
   return new NextResponse(html, {

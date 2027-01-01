@@ -185,6 +185,9 @@ export function julianYYDDD(dateStr: string): string {
 // transport: the cut card says this box leaves on a truck (Baker, home or a
 // quoted delivery), so it goes to the shipping side of the freezer. Prints a
 // big boxed T (Charlie, 2026-11-29: "nice and easy to make out").
+//
+// Every box also carries a boxed V right beside the T's spot (Charlie,
+// 2027-01-01). It holds its own place whether or not there is a T.
 export function generateLabel(box: BoxRecord, scans: BoxScan[], flags: LabelFlags = DEFAULT_FLAGS, animal?: LabelAnimal, roll: LabelRoll = '4in', transport = false): string {
   const grouped: Record<string, { count: number; weight: number }> = {}
   scans.forEach(s => {
@@ -249,7 +252,7 @@ export function generateLabel(box: BoxRecord, scans: BoxScan[], flags: LabelFlag
   .hangwt   { font-family: 'Arial Narrow', Arial, sans-serif; font-size: 11pt; text-align: center; font-weight: bold; line-height: 1.2; margin-bottom: 1px; }
   .box-for  { font-size: 12pt; font-weight: bold; text-align: center; margin: 2px auto; border: 1.5px solid #000; border-radius: 3px; padding: 1px 4px; }
   /* Box # and date stack tight; the mark floats over the open right space. */
-  .boxrow   { position: relative; text-align: center; }
+  .boxrow   { position: relative; text-align: center; padding: 0 0.65in 0 1.2in; }
   .box-num  { font-size: 15pt; font-weight: bold; text-align: center; line-height: 1.15; }
   /* Larger than .customer (21pt) so the box number is the biggest numeral on
      the label, whatever the customer is called. Page height is auto, so the
@@ -263,6 +266,7 @@ export function generateLabel(box: BoxRecord, scans: BoxScan[], flags: LabelFlag
   .tmark    { position: absolute; left: 0; top: 50%; transform: translateY(-50%); width: 0.55in; height: 0.55in;
               border: 3px solid #000; border-radius: 3px; display: flex; align-items: center; justify-content: center;
               font-family: 'Arial Black', Arial, sans-serif; font-size: 30pt; font-weight: 900; line-height: 1; }
+  .tmark.v  { left: 0.6in; }
   .usdaimg  { width: 100%; height: auto; display: block; }
   .mark .nfs { border: 2px solid #000; font-size: 8pt; font-weight: bold; text-align: center; letter-spacing: 0.02em; padding: 2px 1px; line-height: 1.1; width: 100%; }
   hr        { border: none; border-top: 1px solid #000; margin: 4px 0; }
@@ -290,8 +294,11 @@ ${roll !== '62mm' ? '' : `
      label would land on the numeral. It gets its own centered line instead. */
   .mark     { position: static; transform: none; width: 0.62in; margin: 3px auto 0; }
   .mark.up  { top: auto; }
-  /* Same for the T: its own centered line, so it never lands on the numeral. */
-  .tmark    { position: static; transform: none; margin: 0 auto 3px; }
+  /* Same for the T and V: their own centered line, so they never land on the
+     numeral. A V with no T stays over where it sits beside one. */
+  .boxrow   { padding: 0; }
+  .tmark    { position: static; transform: none; display: inline-flex; margin: 0 2px 3px; }
+  .tmark.v:first-child { margin-left: calc(0.55in + 6px); }
   .nfh      { font-size: 10.5pt; }
   /* Squeezed to 2.2in the barcode would come out 0.3in tall. Bar WIDTHS are
      still above the reader's floor; the height isn't, so stretch it back —
@@ -310,7 +317,7 @@ ${roll !== '62mm' ? '' : `
   ${weightHTML}
   ${box.box_label ? `<div class="box-for">FOR: ${escLabel(box.box_label).toUpperCase()}</div>` : ''}
   <div class="boxrow">
-    ${transport ? `<div class="tmark">T</div>` : ''}
+    ${transport ? `<div class="tmark">T</div>` : ''}<div class="tmark v">V</div>
     <div class="box-num">${boxLabelHTML}</div>
     <div class="date">${dateStr} &nbsp;&middot;&nbsp; <b style="font-family:monospace;letter-spacing:0.1em">${julian}</b></div>
     ${markHTML}

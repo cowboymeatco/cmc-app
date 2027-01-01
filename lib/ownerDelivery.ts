@@ -126,6 +126,19 @@ export function deliveryForCustomer(
 }
 
 /**
+ * Does this order leave on a truck? Each name is tried in turn — the share
+ * written on the box, then the customer. A split card whose shares differ and
+ * that names none of them is no answer, so no T.
+ */
+export function orderShips(data: unknown, names: (string | null | undefined)[]): boolean {
+  for (const n of names) {
+    const e = deliveryForCustomer(data, n ?? '')
+    if (e && e !== 'ambiguous') return e.choice !== 'pickup'
+  }
+  return false
+}
+
+/**
  * The printed card's transport mark (Charlie, 2026-11-29): the cutters and
  * packagers only need to know which side of the freezer an order goes to, so
  * the card prints a big "T" for anything that leaves on a truck (Baker, home,
