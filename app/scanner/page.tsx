@@ -591,6 +591,50 @@ async function smokehouseJobBySeal(tagNumber: string): Promise<ValueAddJob | nul
   } catch { return null }
 }
 
+// ── Keeping the packing computers in step ─────────────────────────────────────
+// Every computer used to load its session list once and keep it, so a card moved
+// on one stayed put on the others (CRG, 2026-12-29). The list and the open
+// session's boxes now re-read themselves on this beat.
+const SYNC_MS = 15_000
+
+// Every save this page makes goes through here, by standing in for the global
+// fetch in this file. A background refresh has to know a save is on its way: an
+// answer read before the save and applied after it would put the old status, or
+// a box just closed, back on the screen. Counting here covers the scans, boxes
+// and moves alike, including any added later.
+const saves = {
+  seq: 0,                            // goes up when a save starts and again when it ends
+  open: new Set<{ at: number }>(),
+  // A save that never answers can't hold the refresh off for good.
+  busy: () => [...saves.open].some(x => Date.now() - x.at < 30_000),
+}
+const fetch: typeof globalThis.fetch = async (input, init) => {
+  if ((init?.method ?? 'GET').toUpperCase() === 'GET') return globalThis.fetch(input, init)
+  const mine = { at: Date.now() }
+  saves.seq++
+  saves.open.add(mine)
+  try { return await globalThis.fetch(input, init) }
+  finally { saves.open.delete(mine); saves.seq++ }
+}
+
+const STATUS_NAME: Record<SessionStatus, string> = {
+  scanning: 'Scanning', burger: 'Burger', value_add: 'Value Add', ready_to_invoice: 'Ready to Invoice',
+  complete: 'Freezer', baker_storage: 'Baker Storage', picked_up: 'Picked Up',
+}
+
+/** What a box tab and the box bar show. Two reads that agree here are the same box. */
+const boxFace = (b: BoxRecord) => JSON.stringify([
+  b.id, b.box_number, !!b.is_closed, !!b.is_final, b.box_label ?? '', b.order_id ?? '',
+  Number(b.total_weight_lbs) || 0, Number(b.total_cuts) || 0,
+])
+
+/** The packer is typing somewhere a refresh could disturb: a weight, a name, a date. */
+function typingIn(el: Element | null, scanBar: Element | null): boolean {
+  if (!el || el === scanBar) return false
+  if (el.tagName === 'INPUT') return !['checkbox', 'radio', 'button'].includes((el as HTMLInputElement).type)
+  return el.tagName === 'TEXTAREA'
+}
+
 export default function ScannerPage() {
   // ── PLU cache ────────────────────────────────────────────────────────────────
   const [pluMap,    setPluMap]    = useState<Record<string, string>>({})
@@ -818,6 +862,21 @@ export default function ScannerPage() {
   const [mergeSource,      setMergeSource]      = useState<SessionWithStats | null>(null)
   const [mergeBusy,        setMergeBusy]        = useState(false)
 
+  // A move that didn't save. Stays up until the next one that does, or ✕.
+  const [notSaved,         setNotSaved]         = useState('')
+  // The code of the list on screen (x-list-version); null asks for the whole list.
+  const listVersion = useRef<string | null>(null)
+  // List reads are numbered so a slow one can't land on top of a newer one.
+  const listAsked   = useRef(0)
+  const listShown   = useRef(0)
+  const listDueAt   = useRef(0)
+  const boxesDueAt  = useRef(0)
+  // The session on screen, for answers that arrive after someone has moved on.
+  const openKeyRef  = useRef('')
+  const statusRef   = useRef<SessionStatus>('scanning')
+  // Set when a refresh, not the packer, changed the box on screen.
+  const quietBox    = useRef(false)
+
   // Where the crew was in the session list when they opened a session. Opening
   // one swaps the whole screen out, so coming back landed at the top and the
   // hunt for where you'd been started over (Charlie, 2026-08-06).
@@ -831,6 +890,7 @@ export default function ScannerPage() {
   // always taken before the screen changes.
   function enterSession() {
     listScrollY.current = window.scrollY
+    boxesDueAt.current = Date.now() + SYNC_MS   // the boxes are about to be read anyway
     setStarted(true)
   }
 
@@ -888,6 +948,8 @@ export default function ScannerPage() {
   startedRef.current    = started
   inputsRef.current     = inputs
   boxesRef.current      = boxes
+  openKeyRef.current    = started ? `${customer}|${date}` : ''
+  statusRef.current     = currentStatus
   unpackBoxRef.current  = unpackBox
   editBoxScanRef.current = openEditBoxFor
   takeOutScanRef.current = takeOutScan
@@ -908,14 +970,41 @@ export default function ScannerPage() {
   // position to fit what's left — so coming back from a session, or moving a
   // box, dumped the crew at the top of 143 sessions every time (Charlie,
   // 2026-08-06). Only the very first load has nothing worth keeping.
-  const loadSessions = useCallback(async () => {
-    setSessionsLoading(true)
+  //
+  // `background` is the 15-second refresh: it asks whether anything has changed
+  // and only downloads the list when something has.
+  const loadSessions = useCallback(async (background = false) => {
+    const ask = ++listAsked.current
+    const seq = saves.seq
+    const clean = !saves.busy()
+    listDueAt.current = Date.now() + SYNC_MS
+    if (!background) setSessionsLoading(true)
     try {
-      const res  = await fetch('/api/processing/sessions')
-      const data = await res.json()
-      setSessions(Array.isArray(data) ? data as SessionWithStats[] : [])
+      const since = background ? listVersion.current : null
+      const res  = await fetch(`/api/processing/sessions${since ? `?since=${since}` : ''}`, { signal: AbortSignal.timeout(20_000) })
+      const data: unknown = await res.json()
+      // An error keeps what's on screen — a failed refresh shouldn't empty the list.
+      if (res.ok && Array.isArray(data) && ask > listShown.current) {
+        if (listShown.current > 0 && (!clean || seq !== saves.seq)) {
+          // Something was being saved while this was read, so it may be the
+          // picture from before. Leave the screen alone and read it again.
+          listVersion.current = null
+          listDueAt.current = 0
+        } else {
+          listShown.current = ask
+          listVersion.current = res.headers.get('x-list-version')
+          const list = data as SessionWithStats[]
+          setSessions(list)
+          const open = list.find(x => `${x.customer_name}|${x.session_date}` === openKeyRef.current)
+          if (open && open.status !== statusRef.current) {
+            setCurrentStatus(open.status)
+            setLastKind('warn')
+            setLastItem(`This session was moved to ${STATUS_NAME[open.status] ?? open.status} on another computer`)
+          }
+        }
+      }
     } catch { /* keep what's on screen — a failed refresh shouldn't empty the list */ }
-    setSessionsLoading(false)
+    if (!background) setSessionsLoading(false)
   }, [])
 
   // Failing to load these leaves the field a plain text box, which is exactly
@@ -941,6 +1030,80 @@ export default function ScannerPage() {
     restoreList.current = false
     window.scrollTo(0, listScrollY.current)
   }, [started, sessions.length])
+
+  // The open session's boxes, as the database has them now. Another computer can
+  // close, merge, move or delete one while it's open here. This never picks a
+  // different box for the packer: a box closed elsewhere stays up as closed, one
+  // that's gone leaves nothing to scan into, and the screen says which.
+  const refreshBoxes = useCallback(async (cust: string, dt: string) => {
+    const key    = `${cust}|${dt}`
+    const before = boxesRef.current
+    const active = activeBoxRef.current
+    // Still showing the last session's boxes while this one opens.
+    if (before.some(b => b.customer_name !== cust || b.pack_date !== dt)) return
+    const seq = saves.seq
+    boxesDueAt.current = Date.now() + SYNC_MS
+    let fresh: BoxRecord[]
+    try {
+      const res = await fetch(`/api/boxes?customer_name=${encodeURIComponent(cust)}&date=${dt}`, { signal: AbortSignal.timeout(20_000) })
+      const data: unknown = await res.json()
+      if (!res.ok || !Array.isArray(data)) return
+      fresh = (data as BoxRecord[]).sort((a, b) => a.box_number - b.box_number)
+    } catch { return }
+    // The packer scanned, switched, saved or left while this was being read.
+    if (openKeyRef.current !== key) return
+    if (seq !== saves.seq || saves.busy() || pumpingRef.current || processingRef.current || scanValueRef.current
+      || boxesRef.current !== before || activeBoxRef.current !== active
+      || typingIn(document.activeElement, scanRef.current)) { boxesDueAt.current = 0; return }
+
+    const faces = (list: BoxRecord[]) => list.map(boxFace).sort().join()
+    if (faces(fresh) !== faces(before)) setBoxes(fresh)
+    if (!active) return
+    const now = fresh.find(b => b.id === active.id)
+    if (now && boxFace(now) === boxFace(active)) return
+    quietBox.current = true
+    const tell = (msg: string) => {
+      setLastKind('warn'); setLastItem(msg)
+      setFlash('warn'); setTimeout(() => setFlash(null), 6000)
+    }
+    if (!now) {
+      setActiveBox(null)
+      setScans([])
+      tell(fresh.length
+        ? `Box ${active.box_number} was merged, moved or removed on another computer — pick or add a box`
+        : `This session was merged, renamed or emptied on another computer — go back to Sessions`)
+      return
+    }
+    setActiveBox(now)
+    if (now.is_closed === active.is_closed && now.total_cuts === active.total_cuts) return
+    if (now.is_closed && !active.is_closed) tell(`Box ${now.box_number} was closed on another computer — pick or add a box to keep scanning`)
+    if (!now.is_closed && active.is_closed) tell(`Box ${now.box_number} was reopened on another computer`)
+    const scanList: unknown = await fetch(`/api/boxes/scans?box_id=${now.id}`).then(r => r.json()).catch(() => null)
+    if (Array.isArray(scanList) && activeBoxRef.current?.id === now.id && seq === saves.seq) setScans(([...scanList] as ScanLine[]).reverse())
+  }, [])
+
+  // The beat. It looks every 3 seconds but only reads when 15 have passed, so a
+  // refresh put off by a scan or a save catches up as soon as the bench is quiet.
+  // Coming back to the tab reads straight away.
+  useEffect(() => {
+    let running = false
+    async function beat() {
+      if (running || document.visibilityState !== 'visible') return
+      if (saves.busy() || pumpingRef.current || processingRef.current || addBoxInFlight.current || unpackingRef.current) return
+      running = true
+      try {
+        const el = document.activeElement as HTMLInputElement | null
+        // A half-typed pickup date is the one thing on the list a redraw can lose.
+        if (Date.now() >= listDueAt.current && el?.type !== 'date') await loadSessions(true)
+        if (started && customer && date && Date.now() >= boxesDueAt.current
+          && !scanValueRef.current && !typingIn(document.activeElement, scanRef.current)) await refreshBoxes(customer, date)
+      } finally { running = false }
+    }
+    const back = () => { if (document.visibilityState === 'visible') { listDueAt.current = 0; boxesDueAt.current = 0; beat() } }
+    const iv = setInterval(beat, 3000)
+    document.addEventListener('visibilitychange', back)
+    return () => { clearInterval(iv); document.removeEventListener('visibilitychange', back) }
+  }, [started, customer, date, loadSessions, refreshBoxes])
 
   // ── Quarter-aware yield ───────────────────────────────────────────────────────
   // When a carcass half in this session's inputs is also scanned in another
@@ -1352,6 +1515,8 @@ export default function ScannerPage() {
 
   // ── Auto-focus scan input when box opens ─────────────────────────────────────
   useEffect(() => {
+    // A refresh redrew the box: whoever has the keyboard keeps it.
+    if (quietBox.current) { quietBox.current = false; return }
     if (started && activeBox && !activeBox.is_closed) {
       setTimeout(() => scanRef.current?.focus(), 80)
     }
@@ -1548,24 +1713,43 @@ export default function ScannerPage() {
   }, [scanValue])
 
   // ── Session record helpers ───────────────────────────────────────────────────
-  async function upsertSession(custName: string, sessDate: string, status = 'scanning', bt?: BoxType, own?: boolean,
-    links?: { linked_appointment_id: string | null; linked_cutting_instruction_id: string | null }): Promise<string | null> {
+  // Make sure the session has a record, and get it back as the database holds it.
+  // On one that already exists this changes neither status nor notes (see POST in
+  // the route). `start` is New Session or Scan this order: more is going in, so a
+  // finished session goes back to Scanning.
+  async function ensureSession(custName: string, sessDate: string, said: {
+    start?: boolean; box_type?: BoxType; cmc?: boolean
+    linked_appointment_id?: string | null; linked_cutting_instruction_id?: string | null
+  } = {}): Promise<SessionWithStats | null> {
     try {
       const res  = await fetch('/api/processing/sessions', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        // Only send box_type / cmc when starting fresh — reopens omit them so a
-        // type set earlier is preserved (the API drops null/undefined on upsert).
-        body: JSON.stringify({
-          customer_name: custName, session_date: sessDate, status,
-          ...(bt ? { box_type: bt } : {}),
-          ...(own != null ? { cmc: own } : {}),
-          ...(links?.linked_appointment_id ? { linked_appointment_id: links.linked_appointment_id } : {}),
-          ...(links?.linked_cutting_instruction_id ? { linked_cutting_instruction_id: links.linked_cutting_instruction_id } : {}),
-        }),
+        body: JSON.stringify({ customer_name: custName, session_date: sessDate, ...said }),
       })
       const data = await res.json()
-      return data.id ?? null
+      return res.ok && data?.id ? data as SessionWithStats : null
     } catch { return null }
+  }
+
+  // Save a change to a session and say whether it stuck. Every caller puts its
+  // screen back when it didn't: on 2026-12-29 a dropped connection left cards
+  // showing moves that were never saved.
+  async function saveSession(s: { customer_name: string; session_date: string }, change: Record<string, unknown>): Promise<boolean> {
+    try {
+      const res = await fetch('/api/processing/sessions', {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ customer_name: s.customer_name, session_date: s.session_date, ...change }),
+        signal: AbortSignal.timeout(15_000),
+      })
+      if (!res.ok) throw new Error()
+      setNotSaved('')
+      return true
+    } catch {
+      // It may have landed with only the answer lost, so go and look.
+      listVersion.current = null
+      listDueAt.current = 0
+      return false
+    }
   }
 
   // Change the open session's box type: sticky on the record + reflected in the
@@ -1623,13 +1807,17 @@ export default function ScannerPage() {
       if (missing.length) notes = ok
     }
     setCurrentStatus(status)
-    if (notes !== undefined) {
-      setSessions(prev => prev.map(x => x.customer_name === customer && x.session_date === date ? { ...x, notes: notes as string } : x))
+    const key = `${customer}|${date}`
+    const was = currentStatus   // as it was when the button was pressed
+    const saved = await saveSession({ customer_name: customer, session_date: date }, { status, ...(notes !== undefined ? { notes } : {}) })
+    if (saved) {
+      setSessions(prev => prev.map(x => x.customer_name === customer && x.session_date === date
+        ? { ...x, status, ...(notes !== undefined ? { notes } : {}) } : x))
+      return
     }
-    await fetch('/api/processing/sessions', {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ customer_name: customer, session_date: date, status, ...(notes !== undefined ? { notes } : {}) }),
-    })
+    // Only if that session is still the one on screen.
+    if (openKeyRef.current === key) setCurrentStatus(cur => cur === status ? was : cur)
+    setNotSaved(`Not saved: ${customer} is still in ${STATUS_NAME[was]}. Check the connection and try again.`)
   }
 
   // Schedule (or clear) the customer pickup date for a finished order — shows on
@@ -1639,10 +1827,12 @@ export default function ScannerPage() {
     setSessions(prev => prev.map(x =>
       x.customer_name === s.customer_name && x.session_date === s.session_date ? { ...x, pickup_date: next } : x
     ))
-    await fetch('/api/processing/sessions', {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ customer_name: s.customer_name, session_date: s.session_date, pickup_date: next }),
-    })
+    if (await saveSession(s, { pickup_date: next })) return
+    setSessions(prev => prev.map(x =>
+      x.customer_name === s.customer_name && x.session_date === s.session_date && (x.pickup_date ?? null) === next
+        ? { ...x, pickup_date: s.pickup_date ?? null } : x
+    ))
+    setNotSaved(`Not saved: the pickup date for ${s.customer_name}. Check the connection and try again.`)
   }
 
   async function quickStatus(s: SessionWithStats, status: SessionStatus) {
@@ -1660,10 +1850,10 @@ export default function ScannerPage() {
       } catch { /* the check is a safeguard, not a gate on a bad network */ }
       if (card) { await finishFromCard(s, status, card); return }
     }
-    await fetch('/api/processing/sessions', {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ customer_name: s.customer_name, session_date: s.session_date, status }),
-    })
+    if (!await saveSession(s, { status })) {
+      setNotSaved(`Not saved: ${s.customer_name} is still in ${STATUS_NAME[s.status]}. Check the connection and try again.`)
+      return
+    }
     setSessions(prev => prev.map(x =>
       x.customer_name === s.customer_name && x.session_date === s.session_date ? { ...x, status } : x
     ))
@@ -1806,10 +1996,11 @@ export default function ScannerPage() {
     setNewPick(null)
     sessionCiRef.current = pick?.ci_id ?? null
     setSessionLinked(!!pick?.appointment_id)
-    const sid = await upsertSession(cust, date, 'scanning', boxType, cmc, pick
+    const rec = await ensureSession(cust, date, { start: true, box_type: boxType, cmc, ...(pick
       ? { linked_appointment_id: pick.appointment_id, linked_cutting_instruction_id: pick.ci_id }
-      : undefined)
-    setCurrentSessionId(sid)
+      : {}) })
+    setCurrentSessionId(rec?.id ?? null)
+    if (rec) setCurrentStatus(rec.status)
     setSharedYield(null)
     let existingInputs: ProcessingInput[] = []
     try {
@@ -1867,8 +2058,15 @@ export default function ScannerPage() {
     // shown (Jill, 2026-08-19: "screen will freeze" after opening a session).
     // Time-box the loads and bail back to the session list on any failure.
     try {
-      const sid = await upsertSession(cust, dt, existingStatus)
-      setCurrentSessionId(sid)
+      const rec = await ensureSession(cust, dt)
+      setCurrentSessionId(rec?.id ?? null)
+      // The list this was opened off can be behind, so go by the record itself.
+      if (rec) {
+        const type = normalizeBoxType(rec.box_type)
+        setCurrentStatus(cur => cur === existingStatus ? rec.status : cur)   // unless a button was pressed meanwhile
+        if (type !== existingType) { setBoxType(type); setLabelFlags(flagsForType(type, DEFAULT_FLAGS)) }
+        setCmc(rec.cmc ?? false)
+      }
       const res = await fetch(`/api/boxes?customer_name=${encodeURIComponent(cust)}&date=${dt}`, { signal: AbortSignal.timeout(15000) })
       const loadedBoxes: BoxRecord[] = await res.json().catch(() => [])
       const sorted = [...loadedBoxes].sort((a, b) => a.box_number - b.box_number)
@@ -2117,10 +2315,18 @@ export default function ScannerPage() {
     setBoxType(uiType)
     setCmc(stored?.cmc ?? false)
     setLabelFlags(flagsForType(uiType, DEFAULT_FLAGS))
-    // Pass through only a stored type — never force USDA onto a session that may
-    // already be tagged Custom in a list we haven't refreshed.
-    const sid = await upsertSession(cust, dt, 'scanning', storedType, stored?.cmc)
-    setCurrentSessionId(sid)
+    // No type goes along — never force USDA onto a session that may already be
+    // tagged Custom. What the record says comes back and is what shows.
+    const rec = await ensureSession(cust, dt, { start: true })
+    setCurrentSessionId(rec?.id ?? null)
+    if (rec) {
+      setCurrentStatus(rec.status)
+      setCmc(rec.cmc ?? false)
+      if (rec.box_type && normalizeBoxType(rec.box_type) !== uiType) {
+        setBoxType(normalizeBoxType(rec.box_type))
+        setLabelFlags(flagsForType(normalizeBoxType(rec.box_type), DEFAULT_FLAGS))
+      }
+    }
 
     // Reuse an existing session's boxes for this customer+date if any, else make Box 1.
     const res = await fetch(`/api/boxes?customer_name=${encodeURIComponent(cust)}&date=${dt}`)
@@ -3269,6 +3475,13 @@ export default function ScannerPage() {
     return n >= 3 && hrs >= 1 / 6 ? lbs / hrs : null
   })()
 
+  const notSavedBar = notSaved && (
+    <div role="alert" style={{ position: 'fixed', top: 'calc(var(--topbar-h, 0px) + 0.6rem)', left: '50%', transform: 'translateX(-50%)', zIndex: 300, maxWidth: '92vw', background: C.red, color: '#fff', borderRadius: 6, boxShadow: '0 6px 24px rgba(0,0,0,0.6)', padding: '0.8rem 1.1rem', display: 'flex', alignItems: 'center', gap: '1rem', fontSize: '1rem', fontWeight: 700 }}>
+      <span>⚠ {notSaved}</span>
+      <button onClick={() => setNotSaved('')} title="Dismiss" style={{ background: 'none', border: 'none', color: '#fff', fontSize: '1.3rem', lineHeight: 1, cursor: 'pointer', padding: 0 }}>×</button>
+    </div>
+  )
+
   // ══════════════════════════════════════════════════════════════════════════════
   // SETUP SCREEN
   // ══════════════════════════════════════════════════════════════════════════════
@@ -3523,6 +3736,7 @@ export default function ScannerPage() {
 
     return (
       <div style={{ minHeight: '100dvh', background: C.dark, display: 'flex', flexDirection: 'column' }}>
+        {notSavedBar}
         {/* Header */}
         <div style={{ background: C.darkBrown, borderBottom: '1px solid rgba(166,120,90,0.3)', padding: '0.75rem 1.5rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexShrink: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
@@ -3855,6 +4069,7 @@ export default function ScannerPage() {
   // ══════════════════════════════════════════════════════════════════════════════
   return (
     <div style={{ height: 'calc(100dvh - var(--topbar-h, 0px))', background: C.dark, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+      {notSavedBar}
 
       {/* ── Header ── */}
       <div style={{
@@ -4244,7 +4459,9 @@ export default function ScannerPage() {
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.5rem', flexWrap: 'wrap' }}>
               <span style={{ fontSize: '0.65rem', color: 'rgba(166,120,90,0.5)', textTransform: 'uppercase', letterSpacing: '0.1em', flexShrink: 0 }}>For:</span>
               <input
-                key={activeBox.id}
+                // The label is in the key so one typed on another computer shows
+                // here, instead of this field's old copy saving back over it.
+                key={`${activeBox.id}|${activeBox.box_label ?? ''}`}
                 defaultValue={activeBox.box_label ?? ''}
                 onBlur={e => saveBoxLabel(activeBox, e.target.value)}
                 onKeyDown={e => { if (e.key === 'Enter') { (e.target as HTMLInputElement).blur() } }}
